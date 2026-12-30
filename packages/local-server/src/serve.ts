@@ -277,6 +277,13 @@ export const makeBrowserOriginPolicy = (options: {
 const isIngestPath = (pathname: string): boolean =>
 	Str.startsWith("/v1/")(pathname) || PROFILES_PATHS.has(pathname)
 
+/** Routes owned by the embedded full Maple API rather than the telemetry server shell. */
+const isEmbeddedApiPath = (pathname: string): boolean =>
+	Str.startsWith("/api/")(pathname) ||
+	Str.startsWith("/internal/")(pathname) ||
+	Str.startsWith("/v2/")(pathname) ||
+	Str.startsWith("/s/")(pathname)
+
 /**
  * Browser access policy. OTLP ingest (`/v1/*`) keeps accepting any loopback
  * page, so browser SDKs in local dev apps can export here. Everything else,
@@ -1995,14 +2002,10 @@ const makeFetch =
 				}),
 			})
 		const embeddedApi = context.embeddedApiRef.current
-		if (
-			embeddedApi !== undefined &&
-			(Str.startsWith("/api/")(url.pathname) ||
-				Str.startsWith("/internal/")(url.pathname) ||
-				Str.startsWith("/v2/")(url.pathname) ||
-				Str.startsWith("/s/")(url.pathname))
-		)
-			return respond(await embeddedApi.handle(req))
+		const embeddedApiPath = isEmbeddedApiPath(url.pathname)
+		if (embeddedApi !== undefined && embeddedApiPath) return respond(await embeddedApi.handle(req))
+		if (options.embeddedApi !== undefined && embeddedApi === undefined && embeddedApiPath)
+			return respond(text("embedded Maple API is starting", 503))
 		const denied = accessDenied(
 			context.auth,
 			{ maintenanceToken, consumerToken },
@@ -2015,7 +2018,12 @@ const makeFetch =
 			if (denied.status === 401 || denied.status === 429) context.countRejection(route)
 			return respond(denied)
 		}
-		if (url.pathname === "/health") return respond(text("OK"))
+		if (url.pathname === "/health")
+			return respond(
+				options.embeddedApi !== undefined && embeddedApi === undefined
+					? text("embedded Maple API is starting", 503)
+					: text("OK"),
+			)
 		if (url.pathname === LOGIN_PATH && req.method === "GET")
 			return respond(signInPage(context.auth, req, url))
 		if (url.pathname === LOGIN_ACTION_PATH)
