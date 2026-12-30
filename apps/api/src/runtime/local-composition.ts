@@ -13,18 +13,35 @@ import {
 	AuthSessionApiGroup,
 	BillingCustomer,
 	CloudflareIntegrationStatus,
+	CloudflareStartConnectRequest,
+	CloudflareStartConnectResponse,
 	CurrentTenant,
+	FleetConnectRequest,
 	FleetIntegrationStatus,
 	EndpointAccess,
 	GithubIntegrationStatus,
+	GithubStartConnectRequest,
+	GithubStartConnectResponse,
 	InfraPresenceRequest,
 	InfraSurfaceLiteral,
 	InfraSurfacesResponse,
+	IntegrationsConfigurationError,
+	IntegrationsValidationError,
 	LinearIntegrationStatus,
+	LinearStartConnectRequest,
+	LinearStartConnectResponse,
 	MapleInternalApi,
+	RailwayConnectRequest,
 	RailwayIntegrationStatus,
 	SearchConsoleIntegrationStatus,
+	SearchConsoleStartConnectRequest,
+	SearchConsoleStartConnectResponse,
+	SupabaseConnectRequest,
+	SupabaseConnectResponse,
 	SupabaseIntegrationStatus,
+	VercelConnectRequest,
+	VercelDiscoverRequest,
+	VercelDiscoverResponse,
 	VercelIntegrationStatus,
 	handlerChecks,
 	requires,
@@ -365,6 +382,69 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 	.add(
 		HttpApiEndpoint.get("githubStatus", "/github/status", {
 			success: GithubIntegrationStatus,
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("linearStart", "/linear/start", {
+			payload: LinearStartConnectRequest,
+			success: LinearStartConnectResponse,
+			error: [IntegrationsValidationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("searchConsoleStart", "/google-search-console/start", {
+			payload: SearchConsoleStartConnectRequest,
+			success: SearchConsoleStartConnectResponse,
+			error: [IntegrationsConfigurationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("cloudflareStart", "/cloudflare/start", {
+			payload: CloudflareStartConnectRequest,
+			success: CloudflareStartConnectResponse,
+			error: [IntegrationsValidationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.put("railwayConnect", "/railway", {
+			payload: RailwayConnectRequest,
+			success: RailwayIntegrationStatus,
+			error: [IntegrationsValidationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.put("fleetConnect", "/fleet", {
+			payload: FleetConnectRequest,
+			success: FleetIntegrationStatus,
+			error: [IntegrationsValidationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("supabaseConnect", "/supabase/connect", {
+			payload: SupabaseConnectRequest,
+			success: SupabaseConnectResponse,
+			error: [IntegrationsConfigurationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("vercelDiscover", "/vercel/discover", {
+			payload: VercelDiscoverRequest,
+			success: VercelDiscoverResponse,
+			error: [IntegrationsValidationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.put("vercelConnect", "/vercel", {
+			payload: VercelConnectRequest,
+			success: VercelIntegrationStatus,
+			error: [IntegrationsValidationError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("githubStart", "/github/start", {
+			payload: GithubStartConnectRequest,
+			success: GithubStartConnectResponse,
+			error: [IntegrationsValidationError],
 		}),
 	)
 	.prefix("/internal/integrations")
@@ -842,6 +922,15 @@ export const makeLocalApiComposition = async (
 		),
 	)
 
+	const integrationUnavailable = (provider: string) =>
+		new IntegrationsValidationError({
+			message: `${provider} connections are external-provider backed and are not available in this self-contained local build`,
+		})
+	const integrationUnconfigured = (provider: string) =>
+		new IntegrationsConfigurationError({
+			message: `${provider} OAuth is not configured in this self-contained local build`,
+		})
+
 	const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integrations", (handlers) =>
 		Effect.gen(function* () {
 			const warehouse = yield* WarehouseQueryService
@@ -986,6 +1075,17 @@ export const makeLocalApiComposition = async (
 						}),
 					),
 				)
+				.handle("linearStart", () => Effect.fail(integrationUnavailable("Linear")))
+				.handle("searchConsoleStart", () =>
+					Effect.fail(integrationUnconfigured("Google Search Console")),
+				)
+				.handle("cloudflareStart", () => Effect.fail(integrationUnavailable("Cloudflare")))
+				.handle("railwayConnect", () => Effect.fail(integrationUnavailable("Railway")))
+				.handle("fleetConnect", () => Effect.fail(integrationUnavailable("Fleet")))
+				.handle("supabaseConnect", () => Effect.fail(integrationUnconfigured("Supabase")))
+				.handle("vercelDiscover", () => Effect.fail(integrationUnavailable("Vercel")))
+				.handle("vercelConnect", () => Effect.fail(integrationUnavailable("Vercel")))
+				.handle("githubStart", () => Effect.fail(integrationUnavailable("GitHub")))
 				.handle("githubStatus", () =>
 					Effect.succeed(
 						new GithubIntegrationStatus({
