@@ -36,14 +36,8 @@ const EVENT_BATCH_LIMIT = 1000
 
 const syncPrimaryKeys = (table: string): ReadonlyArray<string> => {
 	switch (table) {
-		case "dashboards":
 		case "alert_rule_states":
-		case "investigations":
-			return table === "dashboards"
-				? ["org_id", "id"]
-				: table === "alert_rule_states"
-					? ["org_id", "rule_id", "group_key"]
-					: ["org_id", "id"]
+			return ["org_id", "rule_id", "group_key"]
 		case "alert_rules":
 		case "alert_incidents":
 		case "alert_destinations":

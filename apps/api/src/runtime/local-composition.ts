@@ -11,40 +11,6 @@ import {
 	AuthApiGroup,
 	AuthPublicApiGroup,
 	AuthSessionApiGroup,
-	BillingCustomer,
-	CloudflareIntegrationStatus,
-	CloudflareStartConnectRequest,
-	CloudflareStartConnectResponse,
-	CurrentTenant,
-	FleetConnectRequest,
-	FleetIntegrationStatus,
-	EndpointAccess,
-	GithubIntegrationStatus,
-	GithubStartConnectRequest,
-	GithubStartConnectResponse,
-	InfraPresenceRequest,
-	InfraSurfaceLiteral,
-	InfraSurfacesResponse,
-	IntegrationsConfigurationError,
-	IntegrationsValidationError,
-	LinearIntegrationStatus,
-	LinearStartConnectRequest,
-	LinearStartConnectResponse,
-	MapleInternalApi,
-	RailwayConnectRequest,
-	RailwayIntegrationStatus,
-	SearchConsoleIntegrationStatus,
-	SearchConsoleStartConnectRequest,
-	SearchConsoleStartConnectResponse,
-	SupabaseConnectRequest,
-	SupabaseConnectResponse,
-	SupabaseIntegrationStatus,
-	VercelConnectRequest,
-	VercelDiscoverRequest,
-	VercelDiscoverResponse,
-	VercelIntegrationStatus,
-	handlerChecks,
-	requires,
 	SourcePersistenceError,
 } from "@maple/domain/http"
 import {
@@ -53,11 +19,7 @@ import {
 	type WarehouseSqlClient,
 } from "@maple/query-engine/execution"
 import { BucketCacheService } from "@maple/query-engine/caching"
-import { Queries } from "@maple/backend-core/queries/registry"
-import { makeDashboardReads } from "@maple/backend-core/queries/dashboard-reads"
-import { githubAuditCategoryStates } from "@maple/domain/github-audit"
 import {
-	Array as Arr,
 	Cause,
 	Clock,
 	ConfigProvider,
@@ -67,14 +29,15 @@ import {
 	Layer,
 	Result,
 	Schedule,
-	Schema,
 	String as Str,
 } from "effect"
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http"
-import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
+import { HttpApi, HttpApiBuilder } from "effect/http-api"
 import { Database } from "@maple/backend-platform/DatabaseLive"
 import { makeDatabaseFromInstance } from "@maple/backend-testing/DatabasePgliteLive"
 import {
+	ApnsPrivateKey,
+	LinearOAuthClientSecret,
 	PlanetScaleOAuthClientSecret,
 	PreviewSigninKey,
 	StatusDomainsApiToken,
@@ -109,6 +72,8 @@ import { IssueFixVerificationService } from "@maple/backend-errors/IssueFixVerif
 import { PullRequestLookup } from "@maple/backend-errors/PullRequestLookup"
 import { InvestigationAlertHooks } from "@maple/backend-errors/investigation-alert-hooks"
 import { NotificationDispatcher } from "@maple/backend-notifications/NotificationDispatcher"
+import { LinearIssueTracker } from "@maple/backend-notifications/LinearIssueTracker"
+import { LinearOAuthService } from "@maple/backend-integrations/oauth/LinearOAuthService"
 import { SignalPresenceService } from "@maple/backend-core/org/SignalPresenceService"
 import { TelemetryReadService } from "@maple/backend-core/warehouse/TelemetryReadService"
 import { UsersReadService } from "@maple/backend-observability/users/UsersReadService"
@@ -126,14 +91,13 @@ import { RecommendationIssueService } from "@maple/backend-errors/Recommendation
 import { AgentFeedbackService } from "@maple/backend-observability/feedback/AgentFeedbackService"
 import { McpConnectionsService } from "@maple/backend-core/auth/McpConnectionsService"
 import { MobileDevicesService } from "@maple/backend-notifications/push/MobileDevicesService"
+import { MobilePushService } from "@maple/backend-notifications/push/MobilePushService"
 import { LiveActivitiesService } from "@maple/backend-notifications/push/LiveActivitiesService"
 import { DeviceCredentialsService } from "@maple/backend-core/auth/DeviceCredentialsService"
 import { AiTriageService } from "@maple/backend-errors/AiTriageService"
 import { UptimeMonitorsService } from "@maple/backend-alerting/uptime/UptimeMonitorsService"
 import { UptimeMonitorAllowance } from "@maple/backend-alerting/uptime/UptimeMonitorAllowance"
 import { OrgOpenRouterKeyService } from "@maple/backend-core/org/OrgOpenRouterKeyService"
-import { OPENROUTER_BYOK_FEATURE_ID, STARTUP_PLAN_ID } from "@maple/domain/billing"
-import { STORAGE_FEATURE_IDS } from "@maple/domain/storage-pricing"
 import { WarehouseConfig } from "@maple/backend-platform/WarehouseConfig"
 import { SlosService } from "@maple/backend-alerting/slos/SlosService"
 import { AlertMaintenanceWindowsService } from "@maple/backend-alerting/AlertMaintenanceWindowsService"
@@ -184,65 +148,6 @@ import { HttpOpenRouterKeyLive } from "../routes/internal/openrouter-key.http"
 import { HttpRolesLive } from "../routes/internal/roles.http"
 import { SavedViewsService } from "../services/saved-views/SavedViewsService"
 import { NotFoundRouter } from "../routes/not-found.http"
-import { HttpV2DashboardsLive } from "../routes/v2/dashboards.http"
-import { HttpV2SessionReplaysLive } from "../routes/v2/session-replays.http"
-import { HttpV2AlertRulesLive } from "../routes/v2/alert-rules.http"
-import { HttpV2AlertDestinationsLive } from "../routes/v2/alert-destinations.http"
-import { HttpV2AlertIncidentsLive } from "../routes/v2/alert-incidents.http"
-import { HttpV2AlertSilencesLive } from "../routes/v2/alert-silences.http"
-import { HttpV2AlertMaintenanceWindowsLive } from "../routes/v2/alert-maintenance-windows.http"
-import { HttpV2AlertDeliveriesLive } from "../routes/v2/alert-deliveries.http"
-import { HttpV2EscalationChainsLive } from "../routes/v2/escalation-chains.http"
-import { HttpV2AlertFlowRunsLive, HttpV2AlertFlowsLive } from "../routes/v2/alert-flows.http"
-import { HttpV2OnCallSchedulesLive } from "../routes/v2/oncall-schedules.http"
-import { HttpV2OnCallOverviewLive, HttpV2WidgetOnCallLive } from "../routes/v2/oncall-overview.http"
-import { HttpV2SlosLive } from "../routes/v2/slos.http"
-import { HttpV2SmartAlertsLive } from "../routes/v2/smart-alerts.http"
-import { HttpV2ErrorIssuesLive } from "../routes/v2/error-issues.http"
-import { HttpV2InvestigationsLive } from "../routes/v2/investigations.http"
-import { HttpV2TelemetrySignalsLive } from "../routes/v2/telemetry-signals.http"
-import {
-	HttpV2EnvironmentsLive,
-	HttpV2LogsLive,
-	HttpV2MetricsLive,
-	HttpV2ServiceMapLive,
-	HttpV2ServicesLive,
-	HttpV2TracesLive,
-} from "../routes/v2/telemetry.http"
-import { HttpV2PrometheusLive } from "../routes/v2/prometheus.http"
-import { HttpV2ApiKeysLive } from "../routes/v2/api-keys.http"
-import { HttpV2AttributeMappingsLive } from "../routes/v2/attribute-mappings.http"
-import { HttpV2AuditLogLive } from "../routes/v2/audit-log.http"
-import { HttpV2DeploymentsLive } from "../routes/v2/deployments.http"
-import { HttpV2IngestKeysLive } from "../routes/v2/ingest-keys.http"
-import { HttpV2OrganizationLive } from "../routes/v2/organization.http"
-import { HttpV2UsersLive } from "../routes/v2/users.http"
-import { HttpV2WidgetPagesLive } from "../routes/v2/widget-pages.http"
-import { HttpV2WidgetSummaryLive } from "../routes/v2/widget-summary.http"
-import { HttpV2SourcesLive } from "../routes/v2/sources.http"
-import { HttpV2IngestRulesLive } from "../routes/v2/ingest-rules.http"
-import { HttpV2RetentionLive } from "../routes/v2/retention.http"
-import { HttpV2ProbesLive, HttpV2ProbeReportsLive } from "../routes/v2/probes.http"
-import { HttpV2InstrumentationRecommendationsLive } from "../routes/v2/recommendations.http"
-import { HttpV2AgentFeedbackLive } from "../routes/v2/agent-feedback.http"
-import { HttpV2McpConnectionsLive } from "../routes/v2/mcp-connections.http"
-import { HttpV2MobileDevicesLive } from "../routes/v2/mobile-devices.http"
-import { HttpV2WidgetCredentialsLive } from "../routes/v2/widget-credentials.http"
-import { HttpV2DeviceCredentialsLive, HttpV2DeviceTokensLive } from "../routes/v2/device-credentials.http"
-import { HttpV2SharePublicLive } from "../routes/v2/share.http"
-import { HttpV2UptimeMonitorsLive } from "../routes/v2/uptime-monitors.http"
-import { HttpV2DataSourcesLive } from "../routes/v2/data-sources.http"
-import { HttpV2AwsIntegrationsLive } from "../routes/v2/integrations-aws.http"
-import { HttpV2ChatIntegrationsLive } from "../routes/v2/integrations-chat.http"
-import { HttpV2GcpIntegrationsLive } from "../routes/v2/integrations-gcp.http"
-import { HttpV2PlanetScaleIntegrationsLive } from "../routes/v2/integrations.http"
-import { HttpV2OnboardingAgentRunLive } from "../routes/v2/onboarding-agent-run.http"
-import { HttpV2OnboardingChecklistLive } from "../routes/v2/onboarding-checklist.http"
-import { HttpV2ScrapeTargetsLive } from "../routes/v2/scrape-targets.http"
-import { HttpV2InstrumentationAuditLive } from "../routes/v2/setup-audit.http"
-import { HttpV2SourceMapsLive } from "../routes/v2/source-maps.http"
-import { HttpV2StatusPageIncidentsLive, HttpV2StatusPagesLive } from "../routes/v2/status-pages.http"
-import { HttpV2SupportChannelLive } from "../routes/v2/support-channel.http"
 import { V2TransportErrorBoundaryLive } from "../routes/v2/error-envelope"
 import { DashboardPersistenceService } from "@maple/backend-observability/dashboards/DashboardPersistenceService"
 import { SharedDashboardService } from "@maple/backend-observability/dashboards/SharedDashboardService"
@@ -284,17 +189,14 @@ import { ProductEventsService } from "@maple/backend-core/product-events/Product
 import { makeLocalObjectStore } from "./local-object-store"
 import { isLocalStatusPagePath, makeLocalStatusPages } from "./local-status-pages"
 import { LocalV2Api } from "./local-v2-api"
+import { HttpV2RouteImplementationsLive } from "./local-v2-routes"
+import { HttpLocalBillingLive, HttpLocalIntegrationsLive, QueryApi } from "./local-internal-api"
 import {
 	LocalOrganizationServiceLive,
 	LocalOrgMembersServiceLive,
 	LocalRolesServiceLive,
 } from "./local-directory"
-import {
-	LocalAlertDestinationDeliveryLive,
-	LocalLinearOAuthServiceLive,
-	LocalLinearIssueTrackerLive,
-	LocalMobilePushServiceLive,
-} from "./local-alerting"
+import { LocalAlertDestinationDeliveryLive } from "./local-alerting"
 
 export interface LocalApiCompositionOptions {
 	readonly dataDir: string
@@ -343,243 +245,6 @@ const LocalAuthApi = HttpApi.make("MapleApi")
 	.add(AuthSessionApiGroup)
 	.middleware(ApiSchemaErrors)
 	.middleware(ApiUnexpectedErrors)
-
-const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
-	.add(
-		HttpApiEndpoint.post("infraSurfaces", "/infra-surfaces", {
-			payload: InfraPresenceRequest,
-			success: InfraSurfacesResponse,
-		}).annotate(EndpointAccess, requires("telemetry:read")),
-	)
-	.add(
-		HttpApiEndpoint.get("linearStatus", "/linear/status", {
-			success: LinearIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("searchConsoleStatus", "/google-search-console/status", {
-			success: SearchConsoleIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("cloudflareStatus", "/cloudflare/status", {
-			success: CloudflareIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("railwayStatus", "/railway/status", {
-			success: RailwayIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("fleetStatus", "/fleet/status", {
-			success: FleetIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("supabaseStatus", "/supabase/status", {
-			success: SupabaseIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("vercelStatus", "/vercel/status", {
-			success: VercelIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.get("githubStatus", "/github/status", {
-			success: GithubIntegrationStatus,
-		}),
-	)
-	.add(
-		HttpApiEndpoint.post("linearStart", "/linear/start", {
-			payload: LinearStartConnectRequest,
-			success: LinearStartConnectResponse,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.post("searchConsoleStart", "/google-search-console/start", {
-			payload: SearchConsoleStartConnectRequest,
-			success: SearchConsoleStartConnectResponse,
-			error: [IntegrationsConfigurationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.post("cloudflareStart", "/cloudflare/start", {
-			payload: CloudflareStartConnectRequest,
-			success: CloudflareStartConnectResponse,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.put("railwayConnect", "/railway", {
-			payload: RailwayConnectRequest,
-			success: RailwayIntegrationStatus,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.put("fleetConnect", "/fleet", {
-			payload: FleetConnectRequest,
-			success: FleetIntegrationStatus,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.post("supabaseConnect", "/supabase/connect", {
-			payload: SupabaseConnectRequest,
-			success: SupabaseConnectResponse,
-			error: [IntegrationsConfigurationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.post("vercelDiscover", "/vercel/discover", {
-			payload: VercelDiscoverRequest,
-			success: VercelDiscoverResponse,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.put("vercelConnect", "/vercel", {
-			payload: VercelConnectRequest,
-			success: VercelIntegrationStatus,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.add(
-		HttpApiEndpoint.post("githubStart", "/github/start", {
-			payload: GithubStartConnectRequest,
-			success: GithubStartConnectResponse,
-			error: [IntegrationsValidationError],
-		}),
-	)
-	.prefix("/internal/integrations")
-	.middleware(CurrentTenant.SessionAuthorization)
-	.annotate(EndpointAccess, handlerChecks("integrations:manage"))
-
-const LOCAL_UNLIMITED_BALANCE = {
-	unlimited: true,
-	granted: null,
-	usage: 0,
-	remaining: null,
-	nextResetAt: null,
-}
-
-const localBillingCustomer = new BillingCustomer({
-	id: "local",
-	subscriptions: [
-		{
-			planId: STARTUP_PLAN_ID,
-			status: "active",
-		},
-	],
-	trialsUsed: [],
-	balances: {
-		logs: LOCAL_UNLIMITED_BALANCE,
-		traces: LOCAL_UNLIMITED_BALANCE,
-		metrics: LOCAL_UNLIMITED_BALANCE,
-		profiles: LOCAL_UNLIMITED_BALANCE,
-		browser_sessions: LOCAL_UNLIMITED_BALANCE,
-		product_events: LOCAL_UNLIMITED_BALANCE,
-		ai_credits: LOCAL_UNLIMITED_BALANCE,
-		uptime_monitors: LOCAL_UNLIMITED_BALANCE,
-		[STORAGE_FEATURE_IDS.traces]: LOCAL_UNLIMITED_BALANCE,
-		[STORAGE_FEATURE_IDS.logs]: LOCAL_UNLIMITED_BALANCE,
-		[STORAGE_FEATURE_IDS.metrics]: LOCAL_UNLIMITED_BALANCE,
-		[STORAGE_FEATURE_IDS.profiles]: LOCAL_UNLIMITED_BALANCE,
-	},
-	flags: {
-		[OPENROUTER_BYOK_FEATURE_ID]: {},
-	},
-	billingControls: null,
-})
-
-/** Self-hosted mode has no Autumn deployment, but the shell still reads one unlimited customer. */
-const LocalBillingApiGroup = HttpApiGroup.make("billing")
-	.add(
-		HttpApiEndpoint.get("getCustomer", "/customer", {
-			success: BillingCustomer,
-		}).annotate(EndpointAccess, "personal"),
-	)
-	.prefix("/internal/billing")
-	.middleware(CurrentTenant.SessionAuthorization)
-
-const QueryApi = HttpApi.make("MapleInternalApi")
-	.add(MapleInternalApi.groups.queryEngine)
-	.add(MapleInternalApi.groups.savedViews)
-	.add(MapleInternalApi.groups.roles)
-	.add(MapleInternalApi.groups.usersInternal)
-	.add(MapleInternalApi.groups.sessionReplaysInternal)
-	.add(MapleInternalApi.groups.aiTriage)
-	.add(MapleInternalApi.groups.openRouterKey)
-	.add(LocalBillingApiGroup)
-	.add(LocalIntegrationsApiGroup)
-
-const HttpV2RouteImplementationsLive = Layer.mergeAll(
-	HttpV2DashboardsLive,
-	HttpV2SessionReplaysLive,
-	HttpV2AlertRulesLive,
-	HttpV2AlertDestinationsLive,
-	HttpV2AlertIncidentsLive,
-	HttpV2AlertSilencesLive,
-	HttpV2AlertMaintenanceWindowsLive,
-	HttpV2AlertDeliveriesLive,
-	HttpV2EscalationChainsLive,
-	HttpV2AlertFlowsLive,
-	HttpV2AlertFlowRunsLive,
-	HttpV2OnCallSchedulesLive,
-	HttpV2OnCallOverviewLive,
-	HttpV2WidgetOnCallLive,
-	HttpV2SlosLive,
-	HttpV2SmartAlertsLive,
-	HttpV2ErrorIssuesLive,
-	HttpV2InvestigationsLive,
-	HttpV2TelemetrySignalsLive,
-	HttpV2TracesLive,
-	HttpV2LogsLive,
-	HttpV2MetricsLive,
-	HttpV2ServicesLive,
-	HttpV2ServiceMapLive,
-	HttpV2EnvironmentsLive,
-	HttpV2PrometheusLive,
-	HttpV2ApiKeysLive,
-	HttpV2AttributeMappingsLive,
-	HttpV2AuditLogLive,
-	HttpV2DeploymentsLive,
-	HttpV2IngestKeysLive,
-	HttpV2OrganizationLive,
-	HttpV2UsersLive,
-	HttpV2WidgetPagesLive,
-	HttpV2WidgetSummaryLive,
-	HttpV2SourcesLive,
-	HttpV2IngestRulesLive,
-	HttpV2RetentionLive,
-	HttpV2ProbesLive,
-	HttpV2ProbeReportsLive,
-	HttpV2InstrumentationRecommendationsLive,
-	HttpV2AgentFeedbackLive,
-	HttpV2McpConnectionsLive,
-	HttpV2MobileDevicesLive,
-	HttpV2WidgetCredentialsLive,
-	HttpV2DeviceCredentialsLive,
-	HttpV2DeviceTokensLive,
-	HttpV2SharePublicLive,
-	HttpV2UptimeMonitorsLive,
-	HttpV2DataSourcesLive,
-	HttpV2AwsIntegrationsLive,
-	HttpV2ChatIntegrationsLive,
-	HttpV2GcpIntegrationsLive,
-	HttpV2PlanetScaleIntegrationsLive,
-	HttpV2OnboardingAgentRunLive,
-	HttpV2OnboardingChecklistLive,
-	HttpV2ScrapeTargetsLive,
-	HttpV2InstrumentationAuditLive,
-	HttpV2SourceMapsLive,
-	HttpV2StatusPagesLive,
-	HttpV2StatusPageIncidentsLive,
-	HttpV2SupportChannelLive,
-)
 
 /** Compose the real Maple API services against the embedded control plane and warehouse. */
 export const makeLocalApiComposition = async (
@@ -654,7 +319,21 @@ export const makeLocalApiComposition = async (
 		schedulerEvalTimeoutMs: () => 15_000,
 		schedulerSpreadMs: () => 0,
 	})
+	const optionalIntegrationSecretsLive = Layer.mergeAll(
+		ApnsPrivateKey.layer,
+		LinearOAuthClientSecret.layer,
+		PlanetScaleOAuthClientSecret.layer,
+		SupabaseOAuthClientSecret.layer,
+		StatusDomainsApiToken.layer,
+		SupportSlackBotToken.layer,
+	).pipe(Layer.provide(config))
+
 	const orgProductLive = OrgProductService.layer.pipe(Layer.provide(platformLive))
+	const deliveryProvidersLive = Layer.mergeAll(
+		LinearOAuthService.layer,
+		LinearIssueTracker.layer,
+		MobilePushService.layer,
+	).pipe(Layer.provide(Layer.mergeAll(platformLive, databaseLayer, optionalIntegrationSecretsLive)))
 	const orgClickHouseLive = OrgClickHouseRuntimeConfig.layer.pipe(
 		Layer.provide(Layer.mergeAll(platformLive, databaseLayer)),
 	)
@@ -665,9 +344,7 @@ export const makeLocalApiComposition = async (
 		platformLive,
 		alertRuntimeLive,
 		emailLive,
-		LocalLinearOAuthServiceLive,
-		LocalLinearIssueTrackerLive,
-		LocalMobilePushServiceLive,
+		deliveryProvidersLive,
 		LocalOrgMembersServiceLive,
 		orgProductLive,
 		orgClickHouseLive,
@@ -683,7 +360,7 @@ export const makeLocalApiComposition = async (
 		Layer.provide(Layer.mergeAll(alertSupportLive, destinationDeliveryLive, chatAlertPosterLive)),
 	)
 	const alertIncidentLifecycleLive = Layer.effect(AlertIncidentLifecycle, AlertIncidentLifecycle.make).pipe(
-		Layer.provide(LocalMobilePushServiceLive),
+		Layer.provide(deliveryProvidersLive),
 		Layer.provide(Layer.mergeAll(alertSupportLive, alertReadModelsLive, destinationDeliveryLive)),
 	)
 	const sloReadLive = Layer.effect(SloReadService, SloReadService.make).pipe(
@@ -939,12 +616,6 @@ export const makeLocalApiComposition = async (
 	const sessionReplayReadsLive = Layer.effect(SessionReplayReadService, SessionReplayReadService.make).pipe(
 		Layer.provide(Layer.mergeAll(warehouseLive, queryServicesLive, ReplayBlobStore.layer)),
 	)
-	const optionalIntegrationSecretsLive = Layer.mergeAll(
-		PlanetScaleOAuthClientSecret.layer,
-		SupabaseOAuthClientSecret.layer,
-		StatusDomainsApiToken.layer,
-		SupportSlackBotToken.layer,
-	).pipe(Layer.provide(config))
 	const localObjectStoresLive = sourceMapBucketLayer(
 		makeLocalObjectStore(join(options.dataDir, "object-store", "source-maps")),
 	)
@@ -978,7 +649,7 @@ export const makeLocalApiComposition = async (
 		SavedViewsService.layer,
 		LocalOrgMembersServiceLive,
 		LocalRolesServiceLive,
-		LocalMobilePushServiceLive,
+		deliveryProvidersLive,
 		ShareRateLimiter.layer,
 		alertingLive,
 		chatAlertPosterLive,
@@ -1020,193 +691,6 @@ export const makeLocalApiComposition = async (
 				PreviewSigninKey.layer,
 			),
 		),
-	)
-
-	const integrationUnavailable = (provider: string) =>
-		new IntegrationsValidationError({
-			message: `${provider} connections are external-provider backed and are not available in this self-contained local build`,
-		})
-	const integrationUnconfigured = (provider: string) =>
-		new IntegrationsConfigurationError({
-			message: `${provider} OAuth is not configured in this self-contained local build`,
-		})
-
-	const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integrations", (handlers) =>
-		Effect.gen(function* () {
-			const warehouse = yield* WarehouseQueryService
-			const queryEngine = yield* QueryEngineService
-			const { runQuery } = makeDashboardReads({ warehouse, queryEngine })
-			return handlers
-				.handle("infraSurfaces", ({ payload }) =>
-					Effect.gen(function* () {
-						const tenant = yield* CurrentTenant.Context
-						const surfaces = yield* runQuery(Queries.infraPresence, tenant, payload).pipe(
-							Effect.map((rows) =>
-								Arr.flatMap(rows, (row) =>
-									Schema.is(InfraSurfaceLiteral)(row.surface) ? [row.surface] : [],
-								),
-							),
-							Effect.orElseSucceed(() => null),
-						)
-						return new InfraSurfacesResponse({
-							surfaces,
-							integrations: {
-								cloudflare: false,
-								railway: false,
-								vercel: false,
-								planetscale: false,
-								gcp: false,
-								supabase: false,
-								aws: false,
-							},
-						})
-					}),
-				)
-				.handle("linearStatus", () =>
-					Effect.succeed(
-						new LinearIntegrationStatus({
-							connected: false,
-							workspaceName: null,
-							connectedByUserId: null,
-							revoked: false,
-						}),
-					),
-				)
-				.handle("searchConsoleStatus", () =>
-					Effect.succeed(
-						new SearchConsoleIntegrationStatus({
-							configured: false,
-							connected: false,
-							accountEmail: null,
-							connectedByUserId: null,
-							revoked: false,
-							sites: [],
-						}),
-					),
-				)
-				.handle("cloudflareStatus", () =>
-					Effect.succeed(
-						new CloudflareIntegrationStatus({
-							connected: false,
-							accountId: null,
-							accountName: null,
-							connectedByUserId: null,
-							scope: null,
-							analyticsCapable: false,
-							zones: [],
-							workers: null,
-						}),
-					),
-				)
-				.handle("railwayStatus", () =>
-					Effect.succeed(
-						new RailwayIntegrationStatus({
-							connected: false,
-							workspaceNames: null,
-							connectedByUserId: null,
-							connectedAt: null,
-							authFailed: false,
-							lastSyncedAt: null,
-							lastError: null,
-							environments: [],
-						}),
-					),
-				)
-				.handle("fleetStatus", () =>
-					Effect.succeed(
-						new FleetIntegrationStatus({
-							connected: false,
-							baseUrl: null,
-							organizationName: null,
-							apiUserName: null,
-							apiUserRole: null,
-							serverVersion: null,
-							licenseTier: null,
-							connectedByUserId: null,
-							connectedAt: null,
-							authFailed: false,
-							lastSyncedAt: null,
-							lastError: null,
-						}),
-					),
-				)
-				.handle("supabaseStatus", () =>
-					Effect.succeed(
-						new SupabaseIntegrationStatus({
-							configured: false,
-							connected: false,
-							organization: null,
-							connectedByUserId: null,
-							connectedAt: null,
-							revoked: false,
-							lastDiscoveryAt: null,
-							lastDiscoveryError: null,
-							projects: [],
-						}),
-					),
-				)
-				.handle("vercelStatus", () =>
-					Effect.succeed(
-						new VercelIntegrationStatus({
-							connected: false,
-							team: null,
-							projectScope: "all",
-							projectIds: [],
-							samplingRate: 1,
-							logsEnabled: false,
-							tracesEnabled: false,
-							aiGatewayEnabled: false,
-							speedInsightsEnabled: false,
-							webAnalyticsEnabled: false,
-							auditLogEnabled: false,
-							drains: {
-								logs: null,
-								traces: null,
-								aiGateway: null,
-								speedInsights: null,
-								webAnalytics: null,
-								auditLog: null,
-							},
-							projects: [],
-							authFailed: false,
-							connectedAt: null,
-							lastSuccessAt: null,
-							lastError: null,
-						}),
-					),
-				)
-				.handle("linearStart", () => Effect.fail(integrationUnavailable("Linear")))
-				.handle("searchConsoleStart", () =>
-					Effect.fail(integrationUnconfigured("Google Search Console")),
-				)
-				.handle("cloudflareStart", () => Effect.fail(integrationUnavailable("Cloudflare")))
-				.handle("railwayConnect", () => Effect.fail(integrationUnavailable("Railway")))
-				.handle("fleetConnect", () => Effect.fail(integrationUnavailable("Fleet")))
-				.handle("supabaseConnect", () => Effect.fail(integrationUnconfigured("Supabase")))
-				.handle("vercelDiscover", () => Effect.fail(integrationUnavailable("Vercel")))
-				.handle("vercelConnect", () => Effect.fail(integrationUnavailable("Vercel")))
-				.handle("githubStart", () => Effect.fail(integrationUnavailable("GitHub")))
-				.handle("githubStatus", () =>
-					Effect.succeed(
-						new GithubIntegrationStatus({
-							connected: false,
-							state: "not_connected",
-							accountLogin: null,
-							accountType: null,
-							repositorySelection: null,
-							ciTracesEnabled: true,
-							auditLogEnabled: true,
-							auditCategories: githubAuditCategoryStates({}),
-							repositoryDiscovery: null,
-							repositories: [],
-						}),
-					),
-				)
-		}),
-	)
-
-	const HttpLocalBillingLive = HttpApiBuilder.group(QueryApi, "billing", (handlers) =>
-		Effect.succeed(handlers.handle("getCustomer", () => Effect.succeed(localBillingCustomer))),
 	)
 
 	const authRoutes = HttpApiBuilder.layer(LocalAuthApi).pipe(
