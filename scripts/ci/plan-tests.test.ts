@@ -183,16 +183,15 @@ describe("affectedWorkspaces", () => {
 			workers: true,
 		})
 		expect(affectedTargets(new Set(["@maple/web"]))).toEqual({ cli: false, workers: false })
-		expect(affectedTargets(new Set(["@maple/local-ui"]))).toEqual({ cli: true, workers: false })
 	})
 
-	test("db and backend edits do not fan out into web or the native CLI", async () => {
+	test("db edits reach the native CLI through the embedded control plane, but not web", async () => {
 		const files = await trackedFiles()
 		const workspaces = await discoverWorkspaces(files)
 		const dbAffected = affectedWorkspaces(workspaces, ["packages/db/src/tables/vcs.ts"], [])
 		expect(dbAffected).toBeDefined()
 		expect(dbAffected?.has("@maple/web")).toBe(false)
-		expect(affectedTargets(dbAffected)).toEqual({ cli: false, workers: true })
+		expect(affectedTargets(dbAffected)).toEqual({ cli: true, workers: true })
 		const webAffected = affectedWorkspaces(workspaces, ["apps/web/src/boot.ts"], [])
 		expect(affectedTargets(webAffected)).toEqual({ cli: false, workers: false })
 	})

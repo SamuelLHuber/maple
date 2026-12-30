@@ -270,7 +270,7 @@ const downloadTo = (
 			Effect.mapError((error) => toUpdateError("release download body failed", error)),
 		)
 		yield* Effect.tryPromise({
-			try: () => Bun.write(dest, new Blob(chunks)),
+			try: () => Bun.write(dest, new Blob(Arr.map(chunks, (chunk) => new Uint8Array(chunk).buffer))),
 			catch: (error) => toUpdateError("release download write failed", error),
 		})
 	}).pipe(

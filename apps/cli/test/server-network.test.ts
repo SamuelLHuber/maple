@@ -374,15 +374,15 @@ it("local listener addresses", async () => {
 
 describe("browser origin policy", () => {
 	const requestUrl = new URL("http://node-a.example.test:4418/local/query")
-	const hostedOrigin = "https://local.maple.dev"
+	const trustedOrigin = "https://local-preview.example.test"
 	const browserHosts = ["node-a.example.test", "127.0.0.1"]
-	// An explicit undefined `hostedOrigin` disables the hosted UI; a missing one keeps the default.
+	// An explicit undefined or blank trusted origin disables that allowance; a missing one keeps the test default.
 	const makePolicy = (
-		options: { hostedOrigin?: string | undefined; extraOrigins?: string; hosts?: string[] } = {},
+		options: { trustedOrigin?: string | undefined; extraOrigins?: string; hosts?: string[] } = {},
 	) => {
 		const policy = makeBrowserOriginPolicy({
 			browserHosts: options.hosts ?? browserHosts,
-			hostedOrigin: "hostedOrigin" in options ? options.hostedOrigin : hostedOrigin,
+			trustedOrigin: "trustedOrigin" in options ? options.trustedOrigin : trustedOrigin,
 			extraOrigins: options.extraOrigins,
 		})
 		ok(Result.isSuccess(policy))
@@ -391,29 +391,25 @@ describe("browser origin policy", () => {
 	const allowed = (url: URL | string, origin: string | null, policy = makePolicy()) =>
 		isBrowserOriginAllowed(typeof url === "string" ? new URL(url) : url, origin, policy)
 
-	it("allows non-browser clients, the advertised same-origin UI, and the hosted UI", () => {
+	it("allows non-browser clients, the advertised same-origin UI, and a trusted origin", () => {
 		strictEqual(allowed(requestUrl, null), true)
 		strictEqual(allowed(requestUrl, "http://node-a.example.test:4418"), true)
 		strictEqual(allowed(requestUrl, "https://node-a.example.test:4418"), true)
-		strictEqual(allowed(requestUrl, hostedOrigin), true)
+		strictEqual(allowed(requestUrl, trustedOrigin), true)
 
-		// allows loopback aliases of this listener and the local-ui Vite origin
+		// allows loopback aliases of this listener
 		const hosts = ["127.0.0.1"]
 		strictEqual(
 			allowed("http://localhost:4318/local/query", "http://localhost:4318", makePolicy({ hosts })),
 			true,
 		)
-		strictEqual(
-			allowed("http://127.0.0.1:4318/local/query", "http://127.0.0.1:4319", makePolicy({ hosts })),
-			true,
-		)
-		strictEqual(
-			allowed("http://[::1]:4318/local/query", "http://[::1]:4319", makePolicy({ hosts: ["[::1]"] })),
-			true,
-		)
-
 		// refuses other local dev servers on the query and admin API
-		for (const origin of ["http://localhost:3000", "http://127.0.0.1:5173", "https://app.localhost"]) {
+		for (const origin of [
+			"http://localhost:3000",
+			"http://127.0.0.1:4319",
+			"http://127.0.0.1:5173",
+			"https://app.localhost",
+		]) {
 			strictEqual(allowed("http://127.0.0.1:4318/local/query", origin), false, origin)
 			strictEqual(allowed("http://127.0.0.1:4318/local/status", origin), false, origin)
 			strictEqual(allowed("http://127.0.0.1:4318/local/eventing/claims", origin), false, origin)
@@ -432,11 +428,11 @@ describe("browser origin policy", () => {
 		ok(Result.isFailure(invalid))
 		ok(Str.includes("MAPLE_LOCAL_ALLOWED_ORIGINS")(invalid.failure.message))
 
-		// accepts no hosted origin when the hosted UI is disabled
-		for (const hosted of [undefined, ""]) {
-			const policy = makePolicy({ hostedOrigin: hosted })
+		// accepts no trusted origin when that allowance is disabled
+		for (const trusted of [undefined, ""]) {
+			const policy = makePolicy({ trustedOrigin: trusted })
 			strictEqual(
-				allowed("http://127.0.0.1:4318/local/query", "https://local.maple.dev", policy),
+				allowed("http://127.0.0.1:4318/local/query", "https://local-preview.example.test", policy),
 				false,
 			)
 			strictEqual(allowed("http://127.0.0.1:4318/local/query", "http://127.0.0.1:4318", policy), true)
@@ -471,8 +467,8 @@ describe("browser origin policy", () => {
 
 		{
 			// echoes any allowed origin instead of a wildcard
-			const headers = corsHeadersForAllowedOrigin(hostedOrigin)
-			strictEqual(headers?.["access-control-allow-origin"], hostedOrigin)
+			const headers = corsHeadersForAllowedOrigin(trustedOrigin)
+			strictEqual(headers?.["access-control-allow-origin"], trustedOrigin)
 			strictEqual(headers?.vary, "Origin")
 			strictEqual(headers?.["access-control-allow-private-network"], "true")
 			const loopbackOrigin = "http://localhost:3000"
@@ -485,7 +481,7 @@ describe("browser origin policy", () => {
 		}
 		{
 			// allows instrumented dashboard requests through the CORS preflight
-			const headers = new Headers(corsHeadersForAllowedOrigin(hostedOrigin))
+			const headers = new Headers(corsHeadersForAllowedOrigin(trustedOrigin))
 			const allowHeader = headers.get("access-control-allow-headers")
 			const allowedHeaders = new Set<string>(
 				allowHeader === null

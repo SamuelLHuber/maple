@@ -309,8 +309,9 @@ import { localProviders } from "@maple-dev/alchemy/local"
 }).pipe(Effect.provide(Telemetry({ serviceName: "api", local: Observability }))),
 ```
 
-Open the dashboard at the `dashboardUrl` output (`https://local.maple.dev`, reading from your
-machine); ingest and queries never leave it.
+The sidecar is an ingest/query backend only and its `dashboardUrl` output is `undefined`. For the
+full local product UI, run the self-contained `maple start` binary; ingest and queries never leave
+your machine.
 
 - **Dev only.** Under `alchemy dev` the Workers export keylessly to the local endpoint and
   `ingestKey`/`endpoint` are ignored. On deploy `Local` starts nothing, its outputs are

@@ -45,6 +45,7 @@
 		"./profiles": "./src/profiles.ts",
 		"./ingest-grok": "./src/ingest-grok.ts",
 		"./ingest-rules": "./src/ingest-rules.ts",
+		"./local-auth": "./src/local-auth.ts",
 		"./ai-triage": "./src/ai-triage.ts",
 		"./alert-flows": "./src/alert-flows.ts",
 		"./alert-maintenance-windows": "./src/alert-maintenance-windows.ts",

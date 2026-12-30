@@ -21,6 +21,7 @@
 		"@alchemy.run/cloudflare": "catalog:alchemy",
 		"@distilled.cloud/clerk": "1.0.0-rc.23",
 		"@effect/platform-cloudflare": "catalog:effect",
+		"@electric-sql/pglite": "^0.6.3",
 		"@maple-dev/effect-orm": "2.0.0",
 		"@maple/ai-model-catalog": "workspace:*",
 		"@maple/backend-alerting": "workspace:*",

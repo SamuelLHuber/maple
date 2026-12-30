@@ -5,7 +5,9 @@ import { envUrl } from "./env-url"
  * Set at build time via `VITE_ELECTRIC_SYNC_URL`; defaults to the local worker's
  * dev port (see `apps/electric-sync/package.json` `dev:app`).
  */
-export const electricSyncBaseUrl = envUrl(import.meta.env.VITE_ELECTRIC_SYNC_URL) ?? "http://127.0.0.1:3476"
+export const electricSyncBaseUrl =
+	envUrl(import.meta.env.VITE_ELECTRIC_SYNC_URL) ??
+	(import.meta.env.DEV || typeof window === "undefined" ? "http://127.0.0.1:3476" : window.location.origin)
 
 /** Off on a deploy with no Electric upstream (`VITE_ELECTRIC_SYNC_DISABLED=1`, `preview:web`). */
 export const electricSyncEnabled = import.meta.env.VITE_ELECTRIC_SYNC_DISABLED !== "1"

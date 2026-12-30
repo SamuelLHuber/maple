@@ -5,8 +5,7 @@
  * Each item is a promise plus the mechanism that makes it true, including the
  * places where "standalone" needs a qualifier: manual installs check GitHub
  * for a newer release once a day, and the CLI exports its own telemetry (each
- * opts out with an env var). The dashboard is bundled in the binary by default
- * (`--hosted-ui` opts into local.maple.dev).
+ * opts out with an env var). The full dashboard is bundled in the binary.
  * Saying these up front is what makes the rest believable.
  */
 const promises: Array<{ title: string; body: string }> = [
@@ -16,7 +15,7 @@ const promises: Array<{ title: string; body: string }> = [
 	},
 	{
 		title: "Your telemetry stays on loopback",
-		body: "Ingest, storage, every query, and the bundled dashboard all run on 127.0.0.1 by default. Pass `--hosted-ui` if you want the auto-updating dashboard from local.maple.dev; your data never goes there either.",
+		body: "Ingest, storage, every query, and the bundled dashboard all run on 127.0.0.1 by default. Nothing needs a hosted dashboard or cloud control plane.",
 	},
 	{
 		title: "Works with no internet",
@@ -28,7 +27,7 @@ const promises: Array<{ title: string; body: string }> = [
 	},
 	{
 		title: "The full product",
-		body: "The same engine and views that run the hosted service: traces with correlated logs, log patterns, metrics, errors grouped by fingerprint, browser sessions, and a service map.",
+		body: "The same product UI and services that run the hosted service: traces with correlated logs, metrics, errors, browser sessions, service maps, custom dashboards, and local alert evaluation. Cloud-provider-backed integrations still need their external services.",
 	},
 	{
 		title: "Source-available",

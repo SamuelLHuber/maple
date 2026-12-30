@@ -10,7 +10,7 @@ import { Schema } from "effect"
 export class ServerOptionError extends Schema.TaggedError<ServerOptionError>()(
 	"@maple/cli/ServerOptionError",
 	{
-		/** Which input was rejected: `--host`, `MAPLE_LOCAL_UI_URL`, `--checkpoint-id`. */
+		/** Which input was rejected: `--host`, `--advertise-host`, `--checkpoint-id`. */
 		source: Schema.String,
 		message: Schema.String,
 	},

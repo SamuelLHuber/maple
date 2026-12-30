@@ -4,4 +4,4 @@ import { envUrl } from "./env-url"
 export const mcpUrl =
 	envUrl(import.meta.env.VITE_MCP_URL) ??
 	envUrl(import.meta.env.VITE_API_PUBLIC_URL ?? import.meta.env.VITE_API_BASE_URL) ??
-	"http://localhost:3472"
+	(import.meta.env.DEV || typeof window === "undefined" ? "http://localhost:3472" : window.location.origin)

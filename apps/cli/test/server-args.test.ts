@@ -12,8 +12,6 @@ import {
 	mapleCommand,
 	prettyPath,
 	shellWord,
-	hostedDashboardUrl,
-	hostedUiOrigin,
 	type DirtyStorePolicy,
 	resolveAdvertiseHost,
 	resolveBindHost,
@@ -55,16 +53,6 @@ it("local server bind host", () => {
 	strictEqual(defaultLocalUrl("0.0.0.0"), "http://127.0.0.1:4318")
 	strictEqual(defaultLocalUrl("::"), "http://[::1]:4318")
 
-	// marks custom hosted dashboards as loopback clients without discarding their URL
-	strictEqual(
-		hostedDashboardUrl("https://local-preview.maple.dev/preview?channel=next", 4418),
-		"https://local-preview.maple.dev/preview?channel=next&port=4418&maple-local-api=loopback",
-	)
-
-	// reports malformed hosted UI URLs clearly
-	throws(() => hostedUiOrigin("not a url"), /invalid hosted UI URL.*absolute HTTP\(S\) URL/)
-	throws(() => hostedUiOrigin("file:///tmp/local-ui"), /invalid hosted UI URL.*absolute HTTP\(S\) URL/)
-
 	// validates explicit bind and advertise hosts before URL construction
 	strictEqual(validateHost(" [::] "), "::")
 	strictEqual(validateHost(" maple.home.arpa "), "maple.home.arpa")
@@ -83,7 +71,6 @@ describe("buildDetachedChildArgs", () => {
 				advertiseHost: "node-a.example.test",
 				port: 4318,
 				dataDir: "/tmp/maple data",
-				offline: true,
 				chdbConfigFile: "/tmp/backup config.xml",
 				onDirtyStore: policy,
 				minimumRawTelemetryRetentionDays: 120,
@@ -111,7 +98,6 @@ describe("buildDetachedChildArgs", () => {
 				"--minimum-raw-telemetry-retention-days",
 				"120",
 				"--reset",
-				"--offline",
 				"--projector-module",
 				"/tmp/module #1.mjs",
 				"--projector-module",
@@ -131,7 +117,6 @@ describe("buildDetachedChildArgs", () => {
 				advertiseHost: "127.0.0.1",
 				port: 4418,
 				dataDir: "/data",
-				offline: false,
 				chdbConfigFile: undefined,
 				onDirtyStore: "fail",
 				minimumRawTelemetryRetentionDays: undefined,
@@ -153,7 +138,6 @@ describe("buildDetachedChildArgs", () => {
 				"fail",
 				"--checkpoint-interval",
 				"off",
-				"--hosted-ui",
 			],
 		)
 	})

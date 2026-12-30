@@ -7,7 +7,7 @@ backend, ClickHouse/Tinybird as the warehouse, PlanetScale Postgres for relation
 
 - `apps/*`: deployables (web, api, ai, ingest, alerting, cli, landing, sandbox, ...).
 - `packages/*`: shared code that knows Maple (`domain`, `query-engine`, `backend-*`, `ui`, `db`, ...).
-  `views` is the Effect UI kit, charts and service map that `apps/web` and `apps/local-ui` share.
+  `views` is the Effect UI kit, charts and service map used by `apps/web`.
 - `lib/*`: zero Maple knowledge, could ship as a standalone OSS library. New packages default to `packages/`.
 
 `@maple-dev/effect-orm` lives in the separate effect-orm repo; change it there.

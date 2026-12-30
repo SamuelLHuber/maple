@@ -2,7 +2,7 @@
 /**
  * The repeated-class ratchet for the dashboard and Maple Local. A "pattern" is a class string (tokens
  * sorted, so order doesn't hide a copy) that appears in 3 or more page files across apps/web,
- * apps/local-ui and packages/views, outside the kits (packages/views/src/ui, each app's page/kit, the
+ * packages/views, outside the kits (packages/views/src/ui, the app's page/kit, the
  * lab): 3+ utilities, or 2+ that are all type (`text-xs text-muted-foreground`). Patterns are what the kit should own: `typography`, `hstack`/`vstack`,
  * or a component of their own.
  *
@@ -20,7 +20,6 @@ const root = join(import.meta.dir, "..")
 /** Each scanned source root and the paths under it that are kit or fixtures, not pages. */
 const SOURCES = [
 	{ dir: join(root, "apps/web/src"), exempt: /^(kit|lab)\// },
-	{ dir: join(root, "apps/local-ui/src"), exempt: /^kit\// },
 	{ dir: join(root, "packages/views/src"), exempt: /^(kit|testing|fixtures)\// },
 ]
 const baselineFile = join(root, "scripts/ui-class-patterns.json")

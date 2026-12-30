@@ -70,18 +70,18 @@ claude mcp add --transport http maple https://api.maple.dev/mcp # EU organizatio
 
 ## Repository layout
 
-| Path                        | What lives there                                                         |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `apps/web`                  | Dashboard (Effect UI, Vite)                                              |
-| `apps/api`                  | Effect HTTP API, auth and OAuth                                          |
-| `apps/ai`                   | MCP server, chat agent and investigations                                |
-| `apps/ingest`               | OTLP ingest gateway: key auth, org enrichment, forwarding                |
-| `apps/alerting`             | Alert evaluation worker                                                  |
-| `apps/cli`, `apps/local-ui` | The `maple` CLI and the local-mode dashboard                             |
-| `apps/landing`              | [maple.dev](https://maple.dev) and the docs                              |
-| `apps/ios`                  | Native SwiftUI app                                                       |
-| `packages/*`                | Shared Maple code: `domain`, `query-engine`, `backend`, `db`, `ui`, SDKs |
-| `lib/*`                     | Standalone libraries with no Maple knowledge                             |
+| Path            | What lives there                                                         |
+| --------------- | ------------------------------------------------------------------------ |
+| `apps/web`      | Dashboard (Effect UI, Vite)                                              |
+| `apps/api`      | Effect HTTP API, auth and OAuth                                          |
+| `apps/ai`       | MCP server, chat agent and investigations                                |
+| `apps/ingest`   | OTLP ingest gateway: key auth, org enrichment, forwarding                |
+| `apps/alerting` | Alert evaluation worker                                                  |
+| `apps/cli`      | The `maple` CLI and single-binary local mode                             |
+| `apps/landing`  | [maple.dev](https://maple.dev) and the docs                              |
+| `apps/ios`      | Native SwiftUI app                                                       |
+| `packages/*`    | Shared Maple code: `domain`, `query-engine`, `backend`, `db`, `ui`, SDKs |
+| `lib/*`         | Standalone libraries with no Maple knowledge                             |
 
 ## Development
 
@@ -106,7 +106,7 @@ bun dev
 ```
 
 Or just some of it (`api`, `alerting`, `electric-sync`, `web`, `landing`,
-`ingest`, `local-ui`, `scraper`):
+`ingest`, `scraper`):
 
 ```bash
 bun dev api web
@@ -135,7 +135,7 @@ single `Alchemy.Stack("maple", …)` whose program yields one module per app:
   KV, queues, the two Workflows and the `ChatSession` Durable Object, all yielded from its init
 - `apps/alerting/src/worker.ts` — cron-driven alerting Worker (cross-script workflow ref)
 - `apps/electric-sync/src/worker.ts` — ElectricSQL shape-proxy Worker
-- `apps/web/src/worker.ts` / `apps/landing/src/worker.ts` / `apps/local-ui/src/worker.ts`
+- `apps/web/src/worker.ts` / `apps/landing/src/worker.ts`
   — static builds via `Command.Build` + asset-serving Workers
 
 Stage grammar is `prd` / `pr-<number>` / dev names, resolved via

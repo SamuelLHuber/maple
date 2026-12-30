@@ -1,12 +1,8 @@
 import { encodeJson } from "./json"
-import { Config, Effect, Option, Result, String as Str } from "effect"
+import { Config, Effect, Option, String as Str } from "effect"
 
 export const DEFAULT_LOCAL_HOST = "127.0.0.1"
 export const DEFAULT_LOCAL_PORT = 4318
-
-/** Public origin of the deployed local-mode dashboard SPA. Overridable
- *  (`MAPLE_LOCAL_UI_URL`) for testing against another build of it. */
-export const DEFAULT_REMOTE_UI_URL = "https://local.maple.dev"
 
 /** An unset or unreadable env var reads as `undefined`; never fails. */
 export const optionalEnvString = (key: string): Effect.Effect<string | undefined> =>
@@ -15,13 +11,6 @@ export const optionalEnvString = (key: string): Effect.Effect<string | undefined
 		Effect.map(Option.getOrUndefined),
 		Effect.orElseSucceed(() => undefined),
 	)
-
-/** The dashboard origin `maple start` and the embedded runtime trust and advertise, not yet validated. */
-export const configuredLocalUiUrl: Effect.Effect<string> = Effect.map(
-	optionalEnvString("MAPLE_LOCAL_UI_URL"),
-	(raw) =>
-		Option.getOrUndefined(Option.map(Option.fromUndefinedOr(raw), Str.trim)) || DEFAULT_REMOTE_UI_URL,
-)
 
 /** Bun expects bare IPv6 listener addresses, while users commonly copy the
  * bracketed form used in URLs. Accept either form at the CLI boundary. */
@@ -113,24 +102,3 @@ export const configuredLocalUrl: Effect.Effect<string> = Effect.gen(function* ()
 
 /** Canonical URL hostname, including brackets for IPv6 to match URL.hostname. */
 export const canonicalUrlHostname = (host: string): string => new URL(serverUrl(host, 80)).hostname
-
-const parseHostedUiUrl = (baseUrl: string): URL => {
-	const parsed = Result.try(() => new URL(baseUrl))
-	if (Result.isFailure(parsed)) {
-		throw new Error(`invalid hosted UI URL ${encodeJson(baseUrl)}: expected an absolute HTTP(S) URL`)
-	}
-	const url = parsed.success
-	if (url.protocol !== "http:" && url.protocol !== "https:") {
-		throw new Error(`invalid hosted UI URL ${encodeJson(baseUrl)}: expected an absolute HTTP(S) URL`)
-	}
-	return url
-}
-
-export const hostedDashboardUrl = (baseUrl: string, port: number): string => {
-	const url = parseHostedUiUrl(baseUrl)
-	url.searchParams.set("port", String(port))
-	url.searchParams.set("maple-local-api", "loopback")
-	return url.toString()
-}
-
-export const hostedUiOrigin = (baseUrl: string): string => parseHostedUiUrl(baseUrl).origin

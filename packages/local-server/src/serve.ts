@@ -90,6 +90,8 @@ import {
 	READ_ONLY_REJECTION_PREFIX,
 	ReadOnlyQueryRejected,
 } from "./query-guard"
+import type { WarehouseSqlClient } from "@maple/query-engine/execution"
+import { LOCAL_LOOPBACK_ROOT_PASSWORD } from "@maple/domain/local-auth"
 import {
 	accessDenied,
 	type CredentialAttempts,
@@ -113,6 +115,7 @@ import { ensureStoreMarkerDurable, storeHasData } from "./store-version"
 import { describeError, errnoCode } from "./store-errors"
 import { RetiredDayAuthority, retireLiveDayInServer } from "./archives/retention"
 import { ensureMaintenanceToken, hasMaintenanceToken } from "./maintenance-auth"
+import { makeDirectChdbWarehouseClient } from "./local-warehouse-client"
 import { encodeJson } from "./json"
 import {
 	ingestSession,
@@ -131,13 +134,28 @@ export interface AssetResolver {
 	(pathname: string): { readonly body: Uint8Array | string; readonly contentType: string } | undefined
 }
 
+/** The in-process full Maple API, supplied by the CLI so this package stays below `apps/api`. */
+export interface EmbeddedLocalApi {
+	readonly handle: (request: Request) => Promise<Response>
+	readonly close: () => Promise<void>
+}
+
+export interface EmbeddedLocalApiContext {
+	readonly dataDir: string
+	readonly warehouseClient: WarehouseSqlClient
+	readonly rootPassword: string
+	readonly apiBaseUrl: string
+}
+
+export type EmbeddedLocalApiFactory = (context: EmbeddedLocalApiContext) => Promise<EmbeddedLocalApi>
+
 export interface ServerOptions {
 	readonly hostname: string
 	/** URL hostnames permitted to use the embedded UI same-origin. This also
 	 * rejects browser DNS-rebinding hosts that were never advertised. */
 	readonly browserHosts: readonly string[]
-	/** Exact separately hosted UI origin allowed to reach the local listener;
-	 * empty or omitted when no hosted UI may connect (`--offline`). */
+	/** Exact additional browser origin allowed to reach the local listener.
+	 * The bundled full dashboard is same-origin and needs no entry here. */
 	readonly corsOrigin?: string | undefined
 	/** Host clients should use, reported by `/local/status`; defaults to the
 	 * connect address of `hostname`. */
@@ -150,6 +168,8 @@ export interface ServerOptions {
 	readonly projectors?: ProjectorRegistry
 	/** Serves the bundled SPA; omit to disable the UI (API-only). */
 	readonly assets?: AssetResolver
+	/** Real Maple API routes composed against this server's embedded stores. */
+	readonly embeddedApi?: EmbeddedLocalApiFactory
 	/** Ingest key and access token; omit for an open loopback server. */
 	readonly auth?: RemoteAuth
 	/** Host-owned request instrumentation. The embedded runtime never enables cloud exporters itself. */
@@ -193,21 +213,12 @@ export const ensurePortFree = (
 		},
 	})
 
-/** Vite dev server origins for apps/local-ui (`vite --port 4319`), which proxies here. */
-export const LOCAL_UI_DEV_ORIGINS = [
-	"http://127.0.0.1:4319",
-	"http://localhost:4319",
-	"http://[::1]:4319",
-] as const
-
 export const ALLOWED_ORIGINS_ENV = "MAPLE_LOCAL_ALLOWED_ORIGINS"
 
 export interface BrowserOriginPolicy {
 	readonly browserHosts: readonly string[]
 	/** Exact origins, besides same-origin, allowed on every route. */
 	readonly trustedOrigins: ReadonlySet<string>
-	/** Origins only honoured when the request itself targets loopback. */
-	readonly loopbackDevOrigins: ReadonlySet<string>
 	/** Accept same-origin from any Host on routes the access token guards: a
 	 * rebinding page can reach them but never holds the session cookie. */
 	readonly anySameOriginHost: boolean
@@ -222,19 +233,21 @@ const parseOrigin = (value: string): string | undefined => {
 
 export const makeBrowserOriginPolicy = (options: {
 	readonly browserHosts: readonly string[]
-	readonly hostedOrigin?: string | undefined
+	readonly trustedOrigin?: string | undefined
 	readonly extraOrigins?: string | undefined
 	readonly anySameOriginHost?: boolean
 }): Result.Result<BrowserOriginPolicy, LocalServerConfigError> => {
 	const trusted = new Set<string>()
-	const hosted = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(options.hostedOrigin), Str.trim))
-	if (hosted) {
-		const origin = parseOrigin(hosted)
+	const trustedOrigin = Option.getOrUndefined(
+		Option.map(Option.fromUndefinedOr(options.trustedOrigin), Str.trim),
+	)
+	if (trustedOrigin !== undefined && trustedOrigin.length > 0) {
+		const origin = parseOrigin(trustedOrigin)
 		if (origin === undefined)
 			return Result.fail(
 				new LocalServerConfigError({
-					source: "hosted UI origin",
-					message: `invalid origin ${hosted}`,
+					source: "trusted origin",
+					message: `invalid origin ${trustedOrigin}`,
 				}),
 			)
 		trusted.add(origin)
@@ -255,7 +268,7 @@ export const makeBrowserOriginPolicy = (options: {
 	return Result.succeed({
 		browserHosts: options.browserHosts,
 		trustedOrigins: trusted,
-		loopbackDevOrigins: new Set(LOCAL_UI_DEV_ORIGINS),
+
 		anySameOriginHost: options.anySameOriginHost ?? false,
 	})
 }
@@ -267,8 +280,8 @@ const isIngestPath = (pathname: string): boolean =>
 /**
  * Browser access policy. OTLP ingest (`/v1/*`) keeps accepting any loopback
  * page, so browser SDKs in local dev apps can export here. Everything else,
- * including the SQL endpoint, is limited to same-origin, the hosted UI, the
- * local-ui Vite origin, and explicitly allowed origins.
+ * including the SQL endpoint, is limited to same-origin and explicitly
+ * allowed origins.
  */
 export const isBrowserOriginAllowed = (
 	requestUrl: URL,
@@ -291,7 +304,6 @@ export const isBrowserOriginAllowed = (
 	const originUrl = parsed.success
 	if (policy.trustedOrigins.has(originUrl.origin)) return true
 	const loopbackRequest = isLoopbackHostname(requestUrl.hostname)
-	if (loopbackRequest && policy.loopbackDevOrigins.has(originUrl.origin)) return true
 	if (isIngestPath(requestUrl.pathname) && loopbackRequest && isLoopbackHostname(originUrl.hostname))
 		return true
 	// Bun constructs requestUrl from the client's Host header. Keep that behavior:
@@ -672,7 +684,7 @@ const ingest = (
 			if (droppedEvents > 0) response.headers.set("x-maple-eventing-dropped", String(droppedEvents))
 			return { response, accepted, requestBytes }
 		}
-		const response = new Response(encodeExportResponse(signal, rejected, errorMessage), {
+		const response = new Response(bytesAsBody(encodeExportResponse(signal, rejected, errorMessage)), {
 			status: 200,
 			headers: { "content-type": "application/x-protobuf" },
 		})
@@ -769,7 +781,7 @@ const ingestProfiles = (
 		)
 		const response = Str.includes("json")(contentType)
 			? json({})
-			: new Response(encodeProfilesExportResponse(0, ""), {
+			: new Response(bytesAsBody(encodeProfilesExportResponse(0, "")), {
 					status: 200,
 					headers: { "content-type": "application/x-protobuf" },
 				})
@@ -786,6 +798,9 @@ const ingestProfiles = (
 			}),
 		),
 	)
+
+/** Copies bytes into a fresh ArrayBuffer: the DOM body type excludes shared backing stores. */
+const bytesAsBody = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer
 
 interface QueryResult {
 	readonly response: Response
@@ -856,49 +871,60 @@ const handleQuery = (
 		if (kind === "write" || bytes.length === 0)
 			return finish(text("[]", 200, "application/json"), sql.length)
 		return finish(
-			new Response(bytes, { status: 200, headers: { "content-type": "application/json" } }),
+			new Response(bytesAsBody(bytes), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			}),
 			sql.length,
 			countArrayRows(bytes),
 		)
 	})
 
-// The UI is apps/local-ui's build, so this mirrors its worker's header set
-// (apps/local-ui/src/worker-entry.ts) minus HSTS, which plain-http loopback ignores.
-const UI_CONTENT_SECURITY_POLICY = Arr.join(
-	[
-		"default-src 'self'",
-		"script-src 'self' 'wasm-unsafe-eval'",
-		"style-src 'self' 'unsafe-inline'",
-		"img-src 'self' data:",
-		"font-src 'self' data:",
-		"connect-src 'self' http://127.0.0.1:* http://localhost:*",
-		"object-src 'none'",
-		"base-uri 'none'",
-		"form-action 'none'",
-		"frame-ancestors 'none'",
-	],
-	"; ",
-)
+// The UI is the full apps/web build. Mirror apps/web/src/document-headers.ts;
+// loopback serves plain HTTP, so no HSTS. Script-src stays report-only because
+// the loopback bootstrap is inline by design; the enforced policy still blocks
+// objects and foreign framing.
+const UI_BASE_CONTENT_SECURITY_POLICY = "object-src 'none'; base-uri 'self'"
+const UI_SCRIPT_REPORT_ONLY_POLICY =
+	"script-src 'self' 'unsafe-inline' https://clerk.maple.dev https://*.clerk.accounts.dev https://challenges.cloudflare.com https://*.protect.clerk.com"
 
-const UI_SECURITY_HEADERS = {
-	"content-security-policy": UI_CONTENT_SECURITY_POLICY,
+const isShareDocument = (pathname: string): boolean =>
+	pathname === "/share" || Str.startsWith("/share/")(pathname)
+
+const uiSecurityHeaders = (pathname: string): Readonly<Record<string, string>> => ({
+	"content-security-policy": isShareDocument(pathname)
+		? UI_BASE_CONTENT_SECURITY_POLICY
+		: `${UI_BASE_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`,
+	"content-security-policy-report-only": UI_SCRIPT_REPORT_ONLY_POLICY,
 	"x-content-type-options": "nosniff",
-	"x-frame-options": "DENY",
-	"referrer-policy": "no-referrer",
+	...(isShareDocument(pathname) ? undefined : { "x-frame-options": "DENY" }),
+	"referrer-policy": isShareDocument(pathname) ? "no-referrer" : "strict-origin-when-cross-origin",
 	"cross-origin-opener-policy": "same-origin",
 	"permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-} as const satisfies Readonly<Record<string, string>>
+})
 
-const uiResponse = (body: Uint8Array | string, contentType: string): Response =>
-	new Response(body, { headers: { ...UI_SECURITY_HEADERS, "content-type": contentType } })
+const LOCAL_BOOTSTRAP_FLAG = "window.__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__=true;"
+
+const withLoopbackBootstrap = (body: Uint8Array | string, contentType: string): Uint8Array | string => {
+	if (contentType !== "text/html") return body
+	const html = typeof body === "string" ? body : new TextDecoder().decode(body)
+	return Str.replace("<head>", `<head><script>${LOCAL_BOOTSTRAP_FLAG}</script>`)(html)
+}
+
+const uiResponse = (body: Uint8Array | string, contentType: string, pathname = "/"): Response => {
+	const bootstrapped = withLoopbackBootstrap(body, contentType)
+	return new Response(typeof bootstrapped === "string" ? bootstrapped : bytesAsBody(bootstrapped), {
+		headers: { ...uiSecurityHeaders(pathname), "content-type": contentType },
+	})
+}
 
 export function serveAsset(assets: AssetResolver, pathname: string): Response {
 	const path = pathname === "/" ? "index.html" : Str.replace(/^\//, "")(pathname)
 	const hit = assets(path)
-	if (hit) return uiResponse(hit.body, hit.contentType)
+	if (hit) return uiResponse(hit.body, hit.contentType, pathname)
 	// Unknown path → serve the SPA shell so the client router can take over.
 	const shell = assets("index.html")
-	if (shell) return uiResponse(shell.body, "text/html")
+	if (shell) return uiResponse(shell.body, "text/html", pathname)
 	return text("UI not built", 404)
 }
 
@@ -1912,6 +1938,7 @@ interface ServerContext {
 	readonly readiness: ReadinessRetry
 	readonly status: ServerStatus
 	readonly auth: RemoteAuth
+	readonly embeddedApiRef: { current: EmbeddedLocalApi | undefined }
 	readonly loginThrottle: LoginThrottle
 	/** Counts a refusal (401, 429, origin or Host 403) without a span: they come in floods. */
 	readonly countRejection: (route: "ingest" | "read") => void
@@ -1967,6 +1994,14 @@ const makeFetch =
 					onSome: (corsHeaders) => ({ headers: corsHeaders }),
 				}),
 			})
+		const embeddedApi = context.embeddedApiRef.current
+		if (
+			embeddedApi !== undefined &&
+			(Str.startsWith("/api/")(url.pathname) ||
+				Str.startsWith("/internal/")(url.pathname) ||
+				Str.startsWith("/v2/")(url.pathname))
+		)
+			return respond(await embeddedApi.handle(req))
 		const denied = accessDenied(
 			context.auth,
 			{ maintenanceToken, consumerToken },
@@ -2114,7 +2149,7 @@ export const startServer = (
 		const policy = yield* Effect.fromResult(
 			makeBrowserOriginPolicy({
 				browserHosts: options.browserHosts,
-				hostedOrigin: options.corsOrigin,
+				trustedOrigin: options.corsOrigin,
 				extraOrigins,
 				anySameOriginHost: options.auth?.accessToken !== undefined,
 			}),
@@ -2310,6 +2345,14 @@ export const startServer = (
 			lastIngestAtMs: null,
 			lastDeleteAtMs: null,
 		}
+		interface EmbeddedApiRef {
+			current: EmbeddedLocalApi | undefined
+		}
+		const embeddedApiRef: EmbeddedApiRef = { current: undefined }
+		// Registered before the listener so shutdown stops the socket first, then closes PGlite.
+		yield* Effect.addFinalizer(() =>
+			Effect.promise(() => embeddedApiRef.current?.close() ?? Promise.resolve()),
+		)
 		const server = yield* Effect.acquireRelease(
 			Effect.try({
 				try: () =>
@@ -2329,6 +2372,7 @@ export const startServer = (
 							readiness,
 							status,
 							auth: options.auth ?? NO_REMOTE_AUTH,
+							embeddedApiRef,
 							loginThrottle: new LoginThrottle(),
 							countRejection: (route) => {
 								runtime.runFork(
@@ -2361,6 +2405,26 @@ export const startServer = (
 					yield* Effect.promise(() => s.stop(true))
 				}),
 		)
+		const port = server.port ?? options.port
+		status.url = serverUrl(options.advertiseHost ?? connectionHostForBindHost(options.hostname), port)
+		if (options.embeddedApi !== undefined) {
+			const factory = options.embeddedApi
+			const api = yield* Effect.tryPromise({
+				try: () =>
+					factory({
+						dataDir: options.dataDir,
+						warehouseClient: makeDirectChdbWarehouseClient(db),
+						rootPassword: options.auth?.accessToken ?? LOCAL_LOOPBACK_ROOT_PASSWORD,
+						apiBaseUrl: status.url,
+					}),
+				catch: (error) =>
+					new LocalServerConfigError({
+						source: "embeddedApi",
+						message: `failed to compose the embedded Maple API: ${describeThrown(error)}`,
+					}),
+			})
+			embeddedApiRef.current = api
+		}
 		// Forked after the listener, so scope close interrupts it first; each hour
 		// runs inside the admission gate, so shutdown and maintenance drain it.
 		yield* Effect.forkScoped(
@@ -2370,8 +2434,6 @@ export const startServer = (
 				isRetiredDay: (rangeDate) => authority.isRetired(rangeDate),
 			}),
 		)
-		const port = server.port ?? options.port
-		status.url = serverUrl(options.advertiseHost ?? connectionHostForBindHost(options.hostname), port)
 		return { port }
 	})
 

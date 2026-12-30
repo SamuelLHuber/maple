@@ -1,5 +1,5 @@
 // Shared client for the local Maple server's `POST /local/query` endpoint, used
-// by both the browser SPA (`apps/local-ui`) and the query CLI (`apps/cli`).
+// by the local server and the query CLI (`apps/cli`).
 // The endpoint runs raw SQL through the in-process chDB session and returns a
 // bare JSON array.
 //

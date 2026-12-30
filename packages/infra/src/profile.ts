@@ -48,7 +48,7 @@ export interface MapleProfile {
 	readonly migratesDatabase: boolean
 	/** Which optional parts of the stack this deployment runs. */
 	readonly deploys: {
-		/** Landing and local-ui are shared across instances: `us` only. */
+		/** Landing is shared across instances: `us` only. */
 		readonly sharedApps: boolean
 		/** The OTLP gateway on AWS. Dev runs it through docker-compose. */
 		readonly ingest: boolean
@@ -238,12 +238,11 @@ export function resolveMapleProfile(
 
 /** The hostnames of what this profile deploys; one for a service it skips would resolve nowhere. */
 export const deployedDomains = (domains: MapleDomains, { deploys }: MapleProfile): MapleDomains => {
-	const { ingest, electric, landing, local, ...rest } = domains
+	const { ingest, electric, landing, ...rest } = domains
 	return {
 		...rest,
 		...(deploys.ingest && ingest !== undefined && { ingest }),
 		...(deploys.electric && electric !== undefined && { electric }),
 		...(deploys.sharedApps && landing !== undefined && { landing }),
-		...(deploys.sharedApps && local !== undefined && { local }),
 	}
 }

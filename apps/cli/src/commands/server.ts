@@ -6,6 +6,7 @@ import { HttpClient, HttpClientResponse } from "effect/http"
 import { closeSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { ensurePortFree, startServer } from "@maple/local-server/serve"
+import { makeLocalApiComposition } from "@maple/api/src/runtime/local-composition.ts"
 import { TelemetryLayer } from "../core/telemetry"
 import { loadProjectorModules, resolveProjectorModulePaths } from "../server/eventing/projector-modules"
 import {
@@ -101,8 +102,6 @@ import {
 	connectionHostForBindHost,
 	defaultDataDir,
 	type DirtyStorePolicy,
-	hostedDashboardUrl,
-	hostedUiOrigin,
 	storeChangedSince,
 	LocalStatus,
 	mapleCommand,
@@ -116,27 +115,11 @@ import {
 } from "./server-args"
 import {
 	configuredBindHost,
-	configuredLocalUiUrl,
 	DEFAULT_LOCAL_PORT,
 	defaultBindHost,
 	isLoopbackHostname,
 	optionalEnvString,
 } from "@maple/local-server/local-address"
-
-const remoteUiUrl = (): Effect.Effect<string, ServerOptionError> =>
-	Effect.flatMap(configuredLocalUiUrl, (configured) =>
-		Effect.try({
-			try: () => {
-				hostedUiOrigin(configured)
-				return configured
-			},
-			catch: (error) =>
-				new ServerOptionError({
-					source: "MAPLE_LOCAL_UI_URL",
-					message: `invalid MAPLE_LOCAL_UI_URL: ${describeError(error)}`,
-				}),
-		}),
-	)
 
 const validatedHost = (source: string, value: string): Effect.Effect<string, ServerOptionError> =>
 	Effect.try({
@@ -160,14 +143,12 @@ export const authSummary = (auth: RemoteAuth, bindHost: string): string | undefi
 }
 
 /** The startup banner shown once the server is listening. `dashboardUrl` is the
- *  URL the user should open (the bundled same-origin UI by default, or
- *  `local.maple.dev` with `--hosted-ui`); `undefined` when no UI. */
+ *  same-origin UI URL when an embedded or on-disk pack exists; `undefined` when API-only. */
 const startBanner = (
 	bindAddr: string,
 	connectAddr: string,
 	dataDir: string,
 	dashboardUrl: string | undefined,
-	offline: boolean,
 	scope: CommandScope,
 	authLine: string | undefined,
 	inMemory: InMemoryStore | undefined,
@@ -186,12 +167,7 @@ const startBanner = (
 		`${Str.repeat(11)(" ")}export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`,
 		`${Str.repeat(11)(" ")}export OTEL_SERVICE_NAME=my-service`,
 		row("query", `POST ${dim("/local/query")}`),
-		...(dashboardUrl
-			? [
-					row("dashboard", cyan(dashboardUrl)),
-					...(offline ? [`${Str.repeat(11)(" ")}${dim("· hosted UI: pass --hosted-ui")}`] : []),
-				]
-			: []),
+		...(dashboardUrl ? [row("dashboard", cyan(dashboardUrl))] : []),
 		inMemory === undefined
 			? row("data", prettyPath(dataDir))
 			: row(
@@ -397,9 +373,7 @@ const offlineFlag = Flag.Boolean("offline").pipe(
 )
 
 const hostedUiFlag = Flag.Boolean("hosted-ui").pipe(
-	Flag.withDescription(
-		"Point the dashboard banner at the hosted local.maple.dev UI instead of the bundled same-origin UI",
-	),
+	Flag.withDescription("Deprecated compatibility no-op: the full Maple dashboard is always bundled"),
 	Flag.withDefault(false),
 )
 
@@ -764,9 +738,7 @@ interface DetachedStart {
 	readonly advertiseHost: string
 	readonly port: number
 	readonly dataDir: string
-	readonly offline: boolean
 	readonly open: boolean
-	readonly hostedUiUrl: string | undefined
 	readonly chdbConfigFile: string | undefined
 	readonly onDirtyStore: DirtyStorePolicy
 	readonly minimumRawTelemetryRetentionDays: number | undefined
@@ -803,7 +775,6 @@ const startDetached = (options: DetachedStart) =>
 			advertiseHost: options.advertiseHost,
 			port: options.port,
 			dataDir: options.dataDir,
-			offline: options.offline,
 			chdbConfigFile: options.chdbConfigFile,
 			onDirtyStore: options.onDirtyStore,
 			minimumRawTelemetryRetentionDays: options.minimumRawTelemetryRetentionDays,
@@ -918,14 +889,8 @@ const startDetached = (options: DetachedStart) =>
 			})
 		}
 
-		const assets = options.offline ? yield* resolveUiAssets : undefined
-		const dashboardUrl = options.offline
-			? assets !== undefined
-				? `${connectAddr}/`
-				: undefined
-			: options.hostedUiUrl === undefined
-				? undefined
-				: hostedDashboardUrl(options.hostedUiUrl, options.port)
+		const assets = yield* resolveUiAssets
+		const dashboardUrl = assets !== undefined ? `${connectAddr}/` : undefined
 		yield* Effect.sync(() => {
 			process.stderr.write(
 				`${
@@ -1055,20 +1020,21 @@ export const start = Command.make("start", {
 							"expected a duration like 45s, 30m or 2h, or `off`",
 					})
 				}
-				// Same-origin bundled UI is the default to avoid browser Private Network Access
-				// prompts; `--hosted-ui` opts into the auto-updating `local.maple.dev` UI
-				// unless `--offline` was also passed explicitly.
-				const offline = a.offline || !a.hostedUi
-				const hostedUiUrl = offline ? undefined : yield* remoteUiUrl()
+				if (a.hostedUi)
+					yield* Effect.logWarning(
+						"--hosted-ui is deprecated; serving the bundled full Maple dashboard",
+					)
+				// The full dashboard is same-origin in the binary. The hosted legacy local UI is
+				// intentionally unreachable here; `--offline` and `--hosted-ui` are compatibility flags.
 				const advertiseHostEnv = yield* optionalEnvString("MAPLE_LOCAL_ADVERTISE_HOST")
 				const advertiseHost = yield* validatedHost(
 					"--advertise-host / MAPLE_LOCAL_ADVERTISE_HOST",
 					resolveAdvertiseHost(Option.getOrUndefined(a.advertiseHost), advertiseHostEnv, bindHost),
 				)
-				return { bindHost, auth, checkpointInterval, offline, hostedUiUrl, advertiseHost }
+				return { bindHost, auth, checkpointInterval, advertiseHost }
 			}).pipe(guardStart)
 			if (options === undefined) return
-			const { bindHost, auth, checkpointInterval, offline, hostedUiUrl, advertiseHost } = options
+			const { bindHost, auth, checkpointInterval, advertiseHost } = options
 			const explicitPort = Option.getOrUndefined(a.port)
 			const initialPort = explicitPort ?? DEFAULT_LOCAL_PORT
 			const scope = commandScope({ dataDir, port: initialPort, host: bindHost })
@@ -1161,9 +1127,7 @@ export const start = Command.make("start", {
 							advertiseHost,
 							port: targetPort,
 							dataDir,
-							offline,
 							open: a.open,
-							hostedUiUrl,
 							chdbConfigFile: Option.getOrUndefined(a.chdbConfigFile),
 							onDirtyStore,
 							minimumRawTelemetryRetentionDays: Option.getOrUndefined(
@@ -1372,11 +1336,6 @@ export const start = Command.make("start", {
 								),
 							),
 						),
-						// None when offline: only the same-origin bundled UI is trusted.
-						...Option.match(Option.fromUndefinedOr(hostedUiUrl), {
-							onNone: () => undefined,
-							onSome: (hostedUiUrl) => ({ corsOrigin: hostedUiOrigin(hostedUiUrl) }),
-						}),
 						advertiseHost,
 						port: targetPort,
 						dataDir,
@@ -1395,6 +1354,7 @@ export const start = Command.make("start", {
 							onSome: (assets) => ({ assets }),
 						}),
 						auth,
+						embeddedApi: makeLocalApiComposition,
 						projectors,
 						telemetryLayer: TelemetryLayer,
 					})
@@ -1428,15 +1388,9 @@ export const start = Command.make("start", {
 						() => removeDiscoveryFor(discoveryPath, process.pid),
 					)
 
-					// Default: send users to the auto-updating UI on local.maple.dev (it
-					// reaches this binary on loopback via the encoded ?port=). --offline:
-					// serve the bundled UI from this origin (only when one is embedded).
-					const dashboardUrl =
-						hostedUiUrl === undefined
-							? assets !== undefined
-								? `${connectAddr}/`
-								: undefined
-							: hostedDashboardUrl(hostedUiUrl, boundPort)
+					// The full dashboard is same-origin when a UI pack is embedded (or the
+					// dev fallback was built); otherwise this is an API-only server.
+					const dashboardUrl = assets !== undefined ? `${connectAddr}/` : undefined
 					yield* Effect.sync(() => {
 						process.stderr.write(
 							startBanner(
@@ -1444,7 +1398,6 @@ export const start = Command.make("start", {
 								connectAddr,
 								dataDir,
 								dashboardUrl,
-								offline,
 								boundScope,
 								authSummary(auth, bindHost),
 								inMemory,

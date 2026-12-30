@@ -12,7 +12,7 @@ import { String as Str } from "effect"
 import { parse } from "postcss"
 
 const root = join(import.meta.dir, "..")
-const DIRS = ["apps/web/src", "apps/local-ui/src", "packages/views/src", "packages/ui/src"]
+const DIRS = ["apps/web/src", "packages/views/src", "packages/ui/src"]
 const TOKEN_FILES = new Set(["packages/ui/src/styles/tokens.css", "packages/ui/src/styles/syntax-tokens.css"])
 
 type Violation = { readonly line: number; readonly message: string }

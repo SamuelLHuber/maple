@@ -37,7 +37,6 @@ const SECONDS_PER_FILE = new Map([
 	["@maple/infra", 1],
 	["@maple/landing", 2.4],
 	["@maple/local-server", 0.75],
-	["@maple/local-ui", 1],
 	["@maple/pollers", 2],
 	["@maple/query-engine", 0.3],
 	["@maple/query-engine-integrations", 0.3],
@@ -225,7 +224,7 @@ export const turboRootInputs = async (): Promise<Array<readonly [string, string]
 }
 
 const TARGET_WORKSPACES = {
-	cli: ["@maple/cli", "@maple/local-ui"],
+	cli: ["@maple/cli"],
 	workers: ["@maple/api", "@maple/ai"],
 } as const
 

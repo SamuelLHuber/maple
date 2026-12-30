@@ -232,7 +232,7 @@ describe("Local eventing ingest seam", () => {
 			),
 		)
 		strictEqual(claim.status, 200)
-		const claimed = (await claim.json()) as { leaseToken: string; throughSequence: number }
+		const claimed = await claim.json<{ leaseToken: string; throughSequence: number }>()
 
 		const acknowledgement = await serveWith(
 			eventing as never,

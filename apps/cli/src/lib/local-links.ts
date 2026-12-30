@@ -5,7 +5,7 @@
 import { timestampMs } from "./output"
 import { Number as Num, DateTime, Option, Array as Arr, String as Str } from "effect"
 
-/** The logs page's range picks, narrowest first (apps/local-ui/src/lib/time.ts). */
+/** The logs page's range picks, narrowest first. */
 const UI_RANGES: ReadonlyArray<readonly [key: string, ms: number]> = [
 	["1h", 3_600_000],
 	["6h", Num.multiply(6, 3_600_000)],

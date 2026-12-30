@@ -7,7 +7,8 @@
 		"./migrate": "./src/migrate.ts",
 		"./pglite": "./src/pglite.ts",
 		"./roles": "./src/roles.ts",
-		"./tables": "./src/tables/index.ts"
+		"./tables": "./src/tables/index.ts",
+		"./pglite-assets": "./src/pglite-assets.ts"
 	},
 	"scripts": {
 		"typecheck": "tsrs --checkers 1 --incremental --noEmit",

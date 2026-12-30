@@ -1,7 +1,9 @@
 import { Option, Array as Arr } from "effect"
 import { envUrl } from "./env-url"
 
-export const apiBaseUrl = envUrl(import.meta.env.VITE_API_BASE_URL) ?? "http://127.0.0.1:3472"
+export const apiBaseUrl =
+	envUrl(import.meta.env.VITE_API_BASE_URL) ??
+	(import.meta.env.DEV || typeof window === "undefined" ? "http://127.0.0.1:3472" : window.location.origin)
 
 /** The API's real URL, for what users copy. `apiBaseUrl` can be the same-origin proxy. */
 export const apiPublicUrl = envUrl(import.meta.env.VITE_API_PUBLIC_URL) ?? apiBaseUrl

@@ -116,10 +116,6 @@
 			// input added by `vite.config.ts`.
 			"entry": ["src/worker-entry.ts", "src/boot.ts", "src/**/*.tear.ts"]
 		},
-		// `src/worker-entry.ts` is named by string in `src/worker.ts`.
-		"apps/local-ui": {
-			"entry": ["src/worker.ts", "src/worker-entry.ts"]
-		},
 		"apps/cli": {
 			"entry": [
 				"scripts/*.ts",

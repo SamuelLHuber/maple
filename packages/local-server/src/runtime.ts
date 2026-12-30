@@ -4,13 +4,7 @@ import * as BunServices from "@effect/platform-bun/BunServices"
 import { DateTime, Duration, Effect, Exit, Option, Schedule, Schema, Scope } from "effect"
 import { FileSystem } from "effect/FileSystem"
 import { resolve } from "node:path"
-import {
-	configuredLocalUiUrl,
-	DEFAULT_LOCAL_PORT,
-	hostedDashboardUrl,
-	hostedUiOrigin,
-	serverUrl,
-} from "./local-address"
+import { DEFAULT_LOCAL_PORT, serverUrl } from "./local-address"
 import { ChdbError, configureLibchdb, loadedLibchdbRelease } from "./chdb"
 import {
 	checkpointAvailability,
@@ -61,7 +55,8 @@ export interface LocalOptions {
 export interface LocalServer {
 	readonly port: number
 	readonly endpoint: string
-	readonly dashboardUrl: string
+	/** No embedded product API runs in the sidecar, so it advertises no legacy reduced dashboard. */
+	readonly dashboardUrl: undefined
 	readonly dataDir: string
 	/** The PID serving this store when another process owns it (a second `alchemy dev`). */
 	readonly sharedWith?: number
@@ -185,25 +180,6 @@ const requirePinnedLibchdb = Effect.gen(function* () {
 		})
 })
 
-/** `MAPLE_LOCAL_UI_URL` names a dashboard origin that is not a valid URL. */
-export class LocalUiUrlError extends Schema.TaggedError<LocalUiUrlError>()(
-	"@maple/local-server/LocalUiUrlError",
-	{ rawUrl: Schema.String, message: Schema.String },
-) {}
-
-/** The dashboard the server trusts (CORS) and advertises; `maple start` reads the same override. */
-const remoteUiUrl = Effect.gen(function* () {
-	const url = yield* configuredLocalUiUrl
-	return yield* Effect.try({
-		try: () => ({ url, origin: hostedUiOrigin(url) }),
-		catch: (error) =>
-			new LocalUiUrlError({
-				rawUrl: url,
-				message: `invalid MAPLE_LOCAL_UI_URL: ${describeError(error)}`,
-			}),
-	})
-})
-
 const processState = globalThis as typeof globalThis & { __mapleLocalRuntimeOwner?: string }
 
 /** Acquires into the ambient scope; {@link startLocal} owns that scope's failure path. */
@@ -227,7 +203,6 @@ const acquireLocal = (options: LocalOptions, portChoice: PortChoice) =>
 		)
 		yield* acquireStoreClaim(dataDir, storeBusy(dataDir))
 		const port = yield* bindablePort(portChoice)
-		const ui = yield* remoteUiUrl
 		// Per start, never sticky: a retry without `libchdb` falls back to MAPLE_LIBCHDB.
 		yield* Effect.acquireRelease(
 			Effect.sync(() => configureLibchdb(options.libchdb)),
@@ -244,7 +219,6 @@ const acquireLocal = (options: LocalOptions, portChoice: PortChoice) =>
 			hostname: HOSTNAME,
 			browserHosts: [HOSTNAME],
 			advertiseHost: HOSTNAME,
-			corsOrigin: ui.origin,
 			port,
 			dataDir,
 			...Option.match(Option.fromUndefinedOr(configFile), {
@@ -273,7 +247,7 @@ const acquireLocal = (options: LocalOptions, portChoice: PortChoice) =>
 		return {
 			port: boundPort,
 			endpoint,
-			dashboardUrl: hostedDashboardUrl(ui.url, boundPort),
+			dashboardUrl: undefined,
 			dataDir,
 		} satisfies LocalServer
 		// Native-host entry point: the caller's Scope still owns all acquired resources.
@@ -316,7 +290,7 @@ const ownOrShare = (
 	options: LocalOptions,
 	portChoice: PortChoice,
 	parent: Scope.Scope,
-): Effect.Effect<LocalServer, Effect.Error<ReturnType<typeof acquireLocal>> | LocalUiUrlError> =>
+): Effect.Effect<LocalServer, Effect.Error<ReturnType<typeof acquireLocal>>> =>
 	own(options, portChoice, parent).pipe(
 		Effect.catchTag("@maple/local-server/LocalStoreBusyError", (busy) =>
 			share(options, portChoice, parent, busy),
@@ -340,7 +314,6 @@ const share = (
 		// The owner let go while we looked (its own start failed): try to own it again.
 		if (Option.isNone(found)) return yield* ownOrShare(options, portChoice, parent)
 		const owner = found.value
-		const ui = yield* remoteUiUrl
 		const port = Number(new URL(owner.url).port)
 		if (portChoice.strict && port !== portChoice.port)
 			return yield* new LocalStoreBusyError({
@@ -382,7 +355,7 @@ const share = (
 		return {
 			port,
 			endpoint: owner.url,
-			dashboardUrl: hostedDashboardUrl(ui.url, port),
+			dashboardUrl: undefined,
 			dataDir,
 			sharedWith: owner.pid,
 		} satisfies LocalServer
