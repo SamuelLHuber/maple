@@ -1999,7 +1999,8 @@ const makeFetch =
 			embeddedApi !== undefined &&
 			(Str.startsWith("/api/")(url.pathname) ||
 				Str.startsWith("/internal/")(url.pathname) ||
-				Str.startsWith("/v2/")(url.pathname))
+				Str.startsWith("/v2/")(url.pathname) ||
+				Str.startsWith("/s/")(url.pathname))
 		)
 			return respond(await embeddedApi.handle(req))
 		const denied = accessDenied(

@@ -281,8 +281,8 @@ import {
 	IntegrationSecurityLifecycle,
 } from "@maple/backend-integrations/integration-lifecycle-hooks"
 import { ProductEventsService } from "@maple/backend-core/product-events/ProductEventsService"
-import { StatusPageStore } from "@maple/backend-alerting/status-pages/StatusPageStore"
 import { makeLocalObjectStore } from "./local-object-store"
+import { isLocalStatusPagePath, makeLocalStatusPages } from "./local-status-pages"
 import { LocalV2Api } from "./local-v2-api"
 import {
 	LocalOrganizationServiceLive,
@@ -555,6 +555,7 @@ export const makeLocalApiComposition = async (
 		Effect.orDie(makeDatabaseFromInstance(pglite)),
 	)
 
+	const localStatusPages = makeLocalStatusPages(options.dataDir)
 	const edgeCacheLive = EdgeCacheService.layer.pipe(Layer.provide(MemoryCacheBackendLive))
 	const platformLive = Layer.mergeAll(
 		ConfigLive.pipe(Layer.provide(config)),
@@ -879,9 +880,6 @@ export const makeLocalApiComposition = async (
 		StatusDomainsApiToken.layer,
 		SupportSlackBotToken.layer,
 	).pipe(Layer.provide(config))
-	const statusPageStoreLive = Layer.unwrap(
-		Effect.map(StatusPageStore.makeInMemoryWith({}), ({ api }) => Layer.succeed(StatusPageStore, api)),
-	)
 	const localObjectStoresLive = sourceMapBucketLayer(
 		makeLocalObjectStore(join(options.dataDir, "object-store", "source-maps")),
 	)
@@ -891,7 +889,7 @@ export const makeLocalApiComposition = async (
 		IntegrationSecurityLifecycle.noop,
 		ProductEventsService.noop,
 		optionalIntegrationSecretsLive,
-		statusPageStoreLive,
+		localStatusPages.storeLayer,
 		localObjectStoresLive,
 	)
 
@@ -1254,7 +1252,12 @@ export const makeLocalApiComposition = async (
 		},
 	)
 	return {
-		handle: (request) => handler(request, Context.empty()),
+		handle: (request) => {
+			const pathname = new URL(request.url).pathname
+			return isLocalStatusPagePath(pathname)
+				? localStatusPages.handle(request)
+				: handler(request, Context.empty())
+		},
 		close: async () => {
 			await dispose()
 			await pglite.close()

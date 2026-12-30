@@ -155,6 +155,7 @@
         "@maple/promql": "workspace:*",
         "@maple/query-engine": "workspace:*",
         "@maple/query-engine-integrations": "workspace:*",
+        "@maple/status": "workspace:*",
         "@maple/strings": "workspace:*",
         "@maple/widgets": "workspace:*",
         "alchemy": "catalog:alchemy",
