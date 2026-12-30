@@ -61,6 +61,7 @@ import {
 import {
 	type CheckpointAvailability,
 	checkpointAvailability,
+	isLocalProductStateEntry,
 	checkpointRefreshBackoff,
 	createCheckpoint,
 	formatCheckpointRefreshBackoff,
@@ -497,7 +498,9 @@ const storeHasLiveData = (dataDir: string): Effect.Effect<boolean, never, FileSy
 	Effect.gen(function* () {
 		const fs = yield* FileSystem
 		return yield* fs.readDirectory(dataDir).pipe(
-			Effect.map((entries) => Arr.some(entries, (entry) => entry !== "backups")),
+			Effect.map((entries) =>
+				Arr.some(entries, (entry) => entry !== "backups" && !isLocalProductStateEntry(entry)),
+			),
 			Effect.orElseSucceed(() => false),
 		)
 	})

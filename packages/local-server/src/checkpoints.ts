@@ -64,6 +64,20 @@ const RESTORE_TRANSACTION_FORMAT_VERSION = 1
 const RESET_TRANSACTION_FORMAT_VERSION = 1
 const CHECKPOINT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const RESETTABLE_LIVE_ENTRIES = new Set(["control", "data", "metadata", "status", "store", "tmp"])
+// Full-local product state shares the data directory but is not part of the chDB checkpoint/reset
+// contract. Keep these entries unknown-safe: reset and restore must carry them rather than refuse.
+export const LOCAL_PRODUCT_STATE_ENTRIES: ReadonlyArray<string> = [
+	"control-plane",
+	"control-plane-secret",
+	"credential-lookup-secret",
+	"internal-service-token",
+	"object-store",
+	"session-signing-secret",
+	"share-token-hmac-secret",
+	"status-pages",
+]
+const PRESERVED_PRODUCT_ENTRIES = new Set(LOCAL_PRODUCT_STATE_ENTRIES)
+export const isLocalProductStateEntry = (entry: string): boolean => PRESERVED_PRODUCT_ENTRIES.has(entry)
 export const CHECKPOINT_REOPEN_PROBE_ENV = "MAPLE_INTERNAL_CHECKPOINT_REOPEN_DATA_DIR"
 
 const CheckpointUuid = Schema.String.check(Schema.isPattern(CHECKPOINT_ID))
@@ -3129,7 +3143,10 @@ const beginResetTransactionUnlocked = (
 			: []
 		const candidates = Arr.filter(entries, (entry) => entry.name !== "backups")
 		const unknown = Arr.map(
-			Arr.filter(candidates, (entry) => !RESETTABLE_LIVE_ENTRIES.has(entry.name)),
+			Arr.filter(
+				candidates,
+				(entry) => !RESETTABLE_LIVE_ENTRIES.has(entry.name) && !isLocalProductStateEntry(entry.name),
+			),
 			(entry) => join(live, entry.name),
 		)
 		const targets = yield* Effect.forEach(
@@ -3306,6 +3323,26 @@ const refuseRestoreDebris = (dataDir: string): Effect.Effect<void, CheckpointFai
 			)
 	})
 
+/** Move full-local product state into the soon-to-be-live restored root. The transaction phase
+ * intentionally does not change here: after a crash part-way through, reconciliation simply moves
+ * the entries that have not moved yet and then continues the same live swap. */
+const moveProductStateIntoRestoredLive = (
+	live: string,
+	restoreData: string,
+): Effect.Effect<void, CheckpointFailure> =>
+	Effect.forEach(
+		LOCAL_PRODUCT_STATE_ENTRIES,
+		(entry): Effect.Effect<void, CheckpointFailure> => {
+			const from = join(live, entry)
+			if (!existsSync(from)) return Effect.void
+			const to = join(restoreData, entry)
+			if (existsSync(to))
+				return Effect.fail(stateError(`restored store already contains product state: ${to}`))
+			return fsCall(() => durableRename(from, to)).pipe(Effect.mapError(asCheckpointFailure))
+		},
+		{ discard: true },
+	)
+
 const reconcileRestoreTransactionUnlocked = (
 	dataDir: string,
 	faults: RestoreRecoveryFaults = {},
@@ -3346,6 +3383,7 @@ const reconcileRestoreTransactionUnlocked = (
 		if (transaction.phase === "restore-ready" && liveExists && restoreExists && !quarantineExists) {
 			if (!(yield* readyIdentityMatches(dataDir, transaction)))
 				return yield* stateError("restore-ready identity is missing or mismatched")
+			yield* moveProductStateIntoRestoredLive(live, restoreData)
 			yield* fsCall(() => durableRename(live, quarantine))
 			yield* fault(faults.afterLiveQuarantineRename)
 			transaction = { ...transaction, phase: "old-quarantined" }
