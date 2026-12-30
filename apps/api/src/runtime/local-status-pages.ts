@@ -1,7 +1,11 @@
-import { Clock, Effect, Number as Num, Option, String as Str } from "effect"
+import { Array as Arr, Clock, Effect, Number as Num, Option, String as Str } from "effect"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
-import { StatusPageStore } from "@maple/backend-alerting/status-pages/StatusPageStore"
+import {
+	type StatusPageBucket,
+	type StatusPageKvNamespace,
+	StatusPageStore,
+} from "@maple/backend-alerting/status-pages/StatusPageStore"
 import { handleRequest } from "@maple/status/handler"
 import { type StatusStorage, StatusStorageError, StatusOgImageError } from "@maple/status/ports"
 import { makeLocalObjectStore } from "./local-object-store"
@@ -24,7 +28,7 @@ export const makeLocalStatusPages = (dataDir: string) => {
 	const putText = (store: typeof kvStore, key: string, value: string) =>
 		store.put(key, textEncoder.encode(value), "text/plain; charset=utf-8")
 
-	const kv = {
+	const kv: StatusPageKvNamespace = {
 		get: (key: string, _type: "text") => Effect.runPromise(getText(kvStore, key)),
 		put: (key: string, value: string) => Effect.runPromise(putText(kvStore, key, value)),
 		delete: (key: string) => Effect.runPromise(kvStore.delete([key])),
@@ -37,32 +41,33 @@ export const makeLocalStatusPages = (dataDir: string) => {
 			const limit = options.limit ?? 1000
 			const offset = options.cursor === undefined || options.cursor === "" ? 0 : Number(options.cursor)
 			const listed = await Effect.runPromise(kvStore.list({ prefix, limit: 100_000 }))
-			const keys = listed.objects.map((object) => object.key)
+			const keys = Arr.map(listed.objects, (object) => object.key)
 			const end = Num.sum(offset, limit)
 			return {
-				keys: keys.slice(offset, end).map((name) => ({ name })),
+				keys: Arr.map(keys.slice(offset, end), (name) => ({ name })),
 				list_complete: end >= keys.length,
-				cursor: end >= keys.length ? undefined : String(end),
+				...(end >= keys.length ? undefined : { cursor: String(end) }),
 			}
 		},
-		// SAFETY: `StatusPageStore.fromBindings` only calls get/put/delete/list on the KV binding; the
-		// rest of the Cloudflare interface is irrelevant to this adapter.
-	} as Parameters<typeof StatusPageStore.fromBindings>[0]
+	}
 
-	const bucket = {
-		put: (key: string, value: string) => Effect.runPromise(putText(objectStore, key, value)),
+	const bucket: StatusPageBucket = {
+		put: async (key: string, value: string) => {
+			await Effect.runPromise(putText(objectStore, key, value))
+			return null
+		},
 		delete: (key: string) => Effect.runPromise(objectStore.delete([key])),
-		// SAFETY: `StatusPageStore.fromBindings` only calls put/delete on the R2 binding; the rest of
-		// the Cloudflare interface is irrelevant to this adapter.
-	} as Parameters<typeof StatusPageStore.fromBindings>[1]
+	}
 
 	const storage: StatusStorage = {
 		kvGet: (key) => getText(kvStore, key).pipe(Effect.mapError(storageError("kv", key))),
 		kvPut: (key, value) => putText(kvStore, key, value).pipe(Effect.mapError(storageError("kv", key))),
 		kvList: (prefix, limit) =>
 			kvStore.list({ prefix, limit }).pipe(
-				Effect.map((listed) => listed.objects.map((object) => object.key)),
-				Effect.mapError(storageError("kv", prefix)),
+				Effect.mapBoth({
+					onFailure: storageError("kv", prefix),
+					onSuccess: (listed) => Arr.map(listed.objects, (object) => object.key),
+				}),
 			),
 		r2Get: (key) => getText(objectStore, key).pipe(Effect.mapError(storageError("r2", key))),
 		cacheGet: () => Effect.succeed(null),
