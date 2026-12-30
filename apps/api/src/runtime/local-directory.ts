@@ -16,7 +16,7 @@ import {
 } from "@maple/domain/http"
 import * as Policy from "@maple/domain/policy"
 import { UserId } from "@maple/primitives"
-import { Array as Arr, Effect, Layer, Record as Rec, Schema } from "effect"
+import { Array as Arr, Clock, Effect, Layer, Record as Rec, Schema } from "effect"
 import { RolesService, type RolesServiceApi } from "../services/roles/RolesService"
 
 const rootUserId = Schema.decodeSync(UserId)("root")
@@ -130,5 +130,11 @@ export const LocalOrganizationServiceLive = Layer.succeed(OrganizationService, {
 			}),
 		),
 	retrieve: (orgId) =>
-		Effect.succeed({ id: orgId, name: "Local", slug: "local", imageUrl: null, createdAtMs: 0 }),
+		Effect.map(Clock.currentTimeMillis, (createdAtMs) => ({
+			id: orgId,
+			name: "Local",
+			slug: "local",
+			imageUrl: null,
+			createdAtMs,
+		})),
 } satisfies OrganizationServiceApi)

@@ -260,6 +260,13 @@ import { PlanetScaleService } from "@maple/backend-integrations/PlanetScaleServi
 import { ScrapeTargetRuntimeService } from "@maple/backend-integrations/ScrapeTargetRuntimeService"
 import { ScrapeTargetsService } from "@maple/backend-integrations/ScrapeTargetsService"
 import { OnboardingAgentRunService } from "@maple/backend-core/onboarding/OnboardingAgentRunService"
+import { OnboardingService } from "@maple/backend-core/org/OnboardingService"
+import { ApiKeysService as OrgApiKeysService } from "@maple/backend-core/org/ApiKeysService"
+import { AutumnClient } from "@maple/backend-core/billing/autumn-http"
+import { AlertSetupReads } from "@maple/backend-alerting/AlertSetupReads"
+import { VcsRepository } from "@maple/backend-vcs/VcsRepository"
+import { SupportChannelReads } from "@maple/backend-lifecycle/SupportChannelReads"
+import { IntegrationInventoryService } from "@maple/backend-integrations/IntegrationInventoryService"
 import { OnboardingChecklistService } from "@maple/backend-lifecycle/OnboardingChecklistService"
 import { SetupAuditService } from "@maple/backend-lifecycle/SetupAuditService"
 import { SourceMapService } from "@maple/backend-errors/sourcemaps/SourceMapService"
@@ -717,6 +724,36 @@ export const makeLocalApiComposition = async (
 	const signalPresenceLive = Layer.effect(SignalPresenceService, SignalPresenceService.make).pipe(
 		Layer.provide(warehouseLive),
 	)
+	const onboardingChecklistLive = Layer.effect(
+		OnboardingChecklistService,
+		OnboardingChecklistService.make,
+	).pipe(
+		Layer.provide(
+			Layer.mergeAll(
+				LocalOrganizationServiceLive,
+				OnboardingService.layer,
+				signalPresenceLive,
+				VcsRepository.layer,
+				AlertSetupReads.layer,
+				LocalOrgMembersServiceLive,
+				OrgApiKeysService.layer,
+				AutumnClient.layer,
+				SupportChannelReads.layer,
+				edgeCacheLive,
+			),
+		),
+	)
+	const setupAuditLive = Layer.effect(SetupAuditService, SetupAuditService.make).pipe(
+		Layer.provide(
+			Layer.mergeAll(
+				warehouseLive,
+				IntegrationInventoryService.layer,
+				OnboardingService.layer,
+				LocalOrganizationServiceLive,
+				signalPresenceLive,
+			),
+		),
+	)
 	const telemetryReadLive = Layer.effect(TelemetryReadService, TelemetryReadService.make).pipe(
 		Layer.provide(Layer.mergeAll(warehouseLive, queryServicesLive)),
 	)
@@ -898,8 +935,8 @@ export const makeLocalApiComposition = async (
 		ScrapeTargetRuntimeService.layer,
 		ScrapeTargetsService.layer,
 		OnboardingAgentRunService.layer,
-		OnboardingChecklistService.layer,
-		SetupAuditService.layer,
+		onboardingChecklistLive,
+		setupAuditLive,
 		SourceMapService.layer,
 		StatusPageCustomDomainsService.layer,
 		StatusPageSnapshotBuilder.layer,
