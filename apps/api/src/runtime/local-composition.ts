@@ -190,6 +190,8 @@ import { HttpOpenRouterKeyLive } from "../routes/internal/openrouter-key.http"
 import { HttpRolesLive } from "../routes/internal/roles.http"
 import { HttpIntegrationsLive } from "../routes/internal/integrations.http"
 import { VcsWebhookRouter } from "../routes/webhooks/vcs.http"
+import { PlanetScaleWebhookRouter } from "../routes/webhooks/planetscale.http"
+import { processPlanetScaleWebhookBatch } from "../planetscale-webhook-runtime"
 import { SavedViewsService } from "../services/saved-views/SavedViewsService"
 import { NotFoundRouter } from "../routes/not-found.http"
 import { IntegrationsCallbackRouter } from "../routes/integrations-callback.http"
@@ -204,8 +206,10 @@ import { AwsIngestService } from "@maple/backend-integrations/AwsIngestService"
 import { ChatWorkspaceService } from "@maple/backend-integrations/ChatWorkspaceService"
 import { ExternalDataSourceServiceLive } from "@maple/backend-integrations/data-sources/ExternalDataSourceService"
 import { GcpConnectorService } from "@maple/backend-integrations/GcpConnectorService"
-import { PlanetScaleOAuthService } from "@maple/backend-integrations/oauth/PlanetScaleOAuthService"
 import { PlanetScaleConnectionService } from "@maple/backend-integrations/PlanetScaleConnectionService"
+import { PlanetScaleOAuthService } from "@maple/backend-integrations/oauth/PlanetScaleOAuthService"
+import { PlanetScaleWebhookService } from "@maple/backend-integrations/PlanetScaleWebhookService"
+import { PlanetScaleWebhookQueue } from "@maple/backend-integrations/planetscale/PlanetScaleWebhookQueue"
 import { PlanetScaleService } from "@maple/backend-integrations/PlanetScaleService"
 import { ScrapeTargetRuntimeService } from "@maple/backend-integrations/ScrapeTargetRuntimeService"
 import { ScrapeTargetsService } from "@maple/backend-integrations/ScrapeTargetsService"
@@ -594,6 +598,55 @@ export const makeLocalApiComposition = async (
 			yield* Effect.forkScoped(processLane("repo-scan"))
 		}),
 	).pipe(Layer.provide(Layer.mergeAll(vcsSyncLive, vcsDependencyLive)))
+	const planetScaleWebhookWorkerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const lanes = yield* LocalQueueLanes
+			yield* Effect.forkScoped(
+				Effect.forever(
+					Effect.gen(function* () {
+						const message = yield* lanes.take("planetscale-webhooks")
+						let retry = false
+						const delivery = {
+							body: message.body,
+							attempts: message.attempts,
+							ack: () => {
+								retry = false
+							},
+							retry: () => {
+								retry = true
+							},
+						}
+						yield* processPlanetScaleWebhookBatch({
+							messages: [delivery as never],
+						}).pipe(
+							Effect.catchCause((cause) =>
+								Cause.hasInterruptsOnly(cause)
+									? Effect.interrupt
+									: Effect.logWarning("local PlanetScale webhook processing failed").pipe(
+											Effect.annotateLogs({ error: Cause.pretty(cause) }),
+											Effect.andThen(
+												Effect.sync(() => {
+													retry = true
+												}),
+											),
+										),
+							),
+						)
+						if (retry) {
+							const retried = yield* retryLocalMessage(
+								"planetscale-webhooks",
+								message,
+								localQueueRetryDelaySeconds(message.attempts),
+								3,
+							)
+							if (!retried)
+								yield* Effect.logWarning("local PlanetScale webhook retries exhausted")
+						}
+					}),
+				),
+			)
+		}),
+	).pipe(Layer.provide(Layer.mergeAll(databaseLayer, vcsDependencyLive)))
 	const vcsScheduledSyncLive = VcsScheduledSyncService.layer.pipe(Layer.provide(vcsDependencyLive))
 	const vcsSchedulerLive = Layer.effectDiscard(
 		Effect.gen(function* () {
@@ -949,6 +1002,9 @@ export const makeLocalApiComposition = async (
 		vcsSchedulerLive,
 		auditTrailLive,
 		PlanetScaleOAuthService.layer,
+		PlanetScaleWebhookService.layer,
+		PlanetScaleWebhookQueue.layer,
+		planetScaleWebhookWorkerLive,
 		PlanetScaleConnectionService.layer,
 		PlanetScaleService.layer,
 		ScrapeTargetRuntimeService.layer,
@@ -1010,6 +1066,7 @@ export const makeLocalApiComposition = async (
 		v2Routes,
 		IntegrationsCallbackRouter,
 		VcsWebhookRouter,
+		PlanetScaleWebhookRouter,
 		makeLocalSyncRouter(pglite),
 		Layer.fresh(NotFoundRouter),
 	).pipe(
