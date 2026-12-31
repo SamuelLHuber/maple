@@ -27,6 +27,7 @@ import {
 	Duration,
 	Effect,
 	Layer,
+	Option,
 	Result,
 	Schedule,
 	String as Str,
@@ -37,6 +38,10 @@ import { Database } from "@maple/backend-platform/DatabaseLive"
 import { makeDatabaseFromInstance } from "@maple/backend-testing/DatabasePgliteLive"
 import {
 	ApnsPrivateKey,
+	CloudflareOAuthClientSecret,
+	GithubAppClientSecret,
+	GithubAppPrivateKey,
+	GithubAppWebhookSecret,
 	LinearOAuthClientSecret,
 	PlanetScaleOAuthClientSecret,
 	PreviewSigninKey,
@@ -70,7 +75,6 @@ import { ErrorIssueWorkflowService } from "@maple/backend-errors/ErrorIssueWorkf
 import { ErrorsService } from "@maple/backend-errors/ErrorsService"
 import { InvestigationService } from "@maple/backend-errors/InvestigationService"
 import { IssueFixVerificationService } from "@maple/backend-errors/IssueFixVerificationService"
-import { PullRequestLookup } from "@maple/backend-errors/PullRequestLookup"
 import { InvestigationAlertHooks } from "@maple/backend-errors/investigation-alert-hooks"
 import { NotificationDispatcher } from "@maple/backend-notifications/NotificationDispatcher"
 import { LinearIssueTracker } from "@maple/backend-notifications/LinearIssueTracker"
@@ -79,6 +83,28 @@ import { GoogleOAuthService } from "@maple/backend-integrations/oauth/GoogleOAut
 import { SearchConsoleService } from "@maple/backend-integrations/SearchConsoleService"
 import { SearchConsoleImportService } from "@maple/backend-integrations/SearchConsoleImportService"
 import { RailwayMetricsService } from "@maple/backend-integrations/RailwayMetricsService"
+import { CloudflareAnalyticsService } from "@maple/backend-integrations/CloudflareAnalyticsService"
+import { CloudflareOAuthService } from "@maple/backend-integrations/oauth/CloudflareOAuthService"
+import { SupabaseConnectionService } from "@maple/backend-integrations/SupabaseConnectionService"
+import { SupabaseInsightsService } from "@maple/backend-integrations/SupabaseInsightsService"
+import { SupabaseLogsService } from "@maple/backend-integrations/SupabaseLogsService"
+import { SupabaseOAuthService } from "@maple/backend-integrations/oauth/SupabaseOAuthService"
+import { VercelIntegrationService } from "@maple/backend-integrations/VercelIntegrationService"
+import { VcsSyncService } from "@maple/backend-vcs/VcsSyncService"
+import { VcsScheduledSyncService } from "@maple/backend-vcs/VcsScheduledSyncService"
+import { VcsServicesLive } from "@maple/backend-vcs/layers"
+import { pullRequestEventSinkFanout } from "@maple/backend-vcs/PullRequestEventSink"
+import { CiTraceSinkLive } from "@maple/backend-vcs/ci-traces/CiTraceService"
+import { DependencyScanSinkLive } from "@maple/backend-security/dependency-scan/DependencyScanner"
+import { AuditTrailEventSinkLive, AuditTrailService } from "@maple/backend-core/audit-trail/AuditTrailService"
+import { fixVerificationPullRequestHandler } from "@maple/backend-errors/pull-request-sink-live"
+import { PullRequestLookupLive } from "@maple/backend-errors/pull-request-lookup-live"
+import {
+	LocalQueueLanes,
+	LocalQueueProducersLive,
+	localQueueRetryDelaySeconds,
+	retryLocalMessage,
+} from "./local-queues"
 import { FleetConnectionService } from "@maple/backend-security/device-security/FleetConnectionService"
 import { SignalPresenceService } from "@maple/backend-core/org/SignalPresenceService"
 import { TelemetryReadService } from "@maple/backend-core/warehouse/TelemetryReadService"
@@ -112,7 +138,6 @@ import { UptimeAlertSource } from "@maple/backend-alerting/uptime/UptimeAlertSou
 import { SloAlertSource } from "@maple/backend-alerting/slos/SloAlertSource"
 import { SloReadService } from "@maple/backend-alerting/slos/SloReadService"
 import { CostBudgetSource, makeCostBudgetSource } from "@maple/backend-cost/CostBudgetSource"
-import { AuditTrailService } from "@maple/backend-core/audit-trail/AuditTrailService"
 import { ChatAlertPoster } from "@maple/backend-notifications/ChatAlertPoster"
 import { InvestigationStarter } from "@maple/backend-errors/InvestigationStarter"
 import { ApiKeysService } from "@maple/backend-core/org/ApiKeysService"
@@ -152,6 +177,8 @@ import { HttpSessionReplaysInternalLive } from "../routes/internal/session-repla
 import { HttpAiTriageLive } from "../routes/internal/ai-triage.http"
 import { HttpOpenRouterKeyLive } from "../routes/internal/openrouter-key.http"
 import { HttpRolesLive } from "../routes/internal/roles.http"
+import { HttpIntegrationsLive } from "../routes/internal/integrations.http"
+import { VcsWebhookRouter } from "../routes/webhooks/vcs.http"
 import { SavedViewsService } from "../services/saved-views/SavedViewsService"
 import { NotFoundRouter } from "../routes/not-found.http"
 import { IntegrationsCallbackRouter } from "../routes/integrations-callback.http"
@@ -197,7 +224,7 @@ import { makeLocalObjectStore } from "./local-object-store"
 import { isLocalStatusPagePath, makeLocalStatusPages } from "./local-status-pages"
 import { LocalV2Api } from "./local-v2-api"
 import { HttpV2RouteImplementationsLive } from "./local-v2-routes"
-import { HttpLocalBillingLive, HttpLocalIntegrationsLive, QueryApi } from "./local-internal-api"
+import { HttpLocalBillingLive, QueryApi } from "./local-internal-api"
 import {
 	LocalOrganizationServiceLive,
 	LocalOrgMembersServiceLive,
@@ -301,6 +328,9 @@ export const makeLocalApiComposition = async (
 		FetchHttpClient.layer,
 	)
 	const warehouseLive = Layer.succeed(WarehouseQueryService, localWarehouseService(options.warehouseClient))
+	const auditTrailLive = Layer.effect(AuditTrailService, AuditTrailService.make).pipe(
+		Layer.provide(warehouseLive),
+	)
 	const promqlLive = Layer.effect(PromqlQueryService, PromqlQueryService.make).pipe(
 		Layer.provide(warehouseLive),
 	)
@@ -329,6 +359,10 @@ export const makeLocalApiComposition = async (
 	})
 	const optionalIntegrationSecretsLive = Layer.mergeAll(
 		ApnsPrivateKey.layer,
+		CloudflareOAuthClientSecret.layer,
+		GithubAppClientSecret.layer,
+		GithubAppPrivateKey.layer,
+		GithubAppWebhookSecret.layer,
 		LinearOAuthClientSecret.layer,
 		SearchConsoleClientSecret.layer,
 		PlanetScaleOAuthClientSecret.layer,
@@ -343,6 +377,13 @@ export const makeLocalApiComposition = async (
 		databaseLayer,
 		optionalIntegrationSecretsLive,
 	)
+	const vcsDependencyLive = Layer.mergeAll(
+		integrationDependencyLive,
+		warehouseLive,
+		LocalQueueProducersLive,
+	)
+	const vcsServicesLive = VcsServicesLive.pipe(Layer.provide(vcsDependencyLive))
+	const pullRequestLookupLive = PullRequestLookupLive.pipe(Layer.provide(vcsDependencyLive))
 	const deliveryProvidersLive = Layer.mergeAll(
 		LinearOAuthService.layer,
 		LinearIssueTracker.layer,
@@ -426,7 +467,7 @@ export const makeLocalApiComposition = async (
 				alertDeliveryLive,
 				UptimeAlertSource.layer.pipe(Layer.provide(databaseLayer)),
 				Layer.effect(SloAlertSource, SloAlertSource.make).pipe(Layer.provide(sloReadLive)),
-				Layer.effect(AuditTrailService, AuditTrailService.make).pipe(Layer.provide(warehouseLive)),
+				auditTrailLive,
 				Layer.effect(CostBudgetSource, makeCostBudgetSource).pipe(
 					Layer.provide(Layer.mergeAll(databaseLayer, warehouseLive, queryServicesLive)),
 				),
@@ -467,7 +508,86 @@ export const makeLocalApiComposition = async (
 	const issueFixVerificationLive = Layer.effect(
 		IssueFixVerificationService,
 		IssueFixVerificationService.make,
-	).pipe(Layer.provide(Layer.mergeAll(errorActorsLive, errorWorkflowLive, PullRequestLookup.none)))
+	).pipe(Layer.provide(Layer.mergeAll(errorActorsLive, errorWorkflowLive, pullRequestLookupLive)))
+	const auditEventSinkLive = AuditTrailEventSinkLive.pipe(Layer.provide(auditTrailLive))
+	const fixVerificationEventSinkLive = pullRequestEventSinkFanout([
+		{ name: "fix-verification", handler: fixVerificationPullRequestHandler },
+	]).pipe(Layer.provide(issueFixVerificationLive))
+	const vcsSyncLive = VcsSyncService.layer.pipe(
+		Layer.provide(fixVerificationEventSinkLive),
+		Layer.provide(auditEventSinkLive),
+		Layer.provide(CiTraceSinkLive),
+		Layer.provide(DependencyScanSinkLive),
+		Layer.provide(vcsDependencyLive),
+	)
+	const vcsQueueWorkersLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const lanes = yield* LocalQueueLanes
+			const sync = yield* VcsSyncService
+			const processLane = (laneName: string) =>
+				Effect.forever(
+					Effect.gen(function* () {
+						const message = yield* lanes.take(laneName)
+						yield* sync.processMessage(message.body).pipe(
+							Effect.catchCause((cause) =>
+								Effect.gen(function* () {
+									if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt
+									const failure = Option.getOrUndefined(Cause.findErrorOption(cause))
+									const delaySeconds =
+										failure?._tag === "@maple/http/errors/VcsRateLimitedError"
+											? failure.retryAfterSeconds
+											: localQueueRetryDelaySeconds(message.attempts)
+									const retried = yield* retryLocalMessage(
+										laneName,
+										message,
+										delaySeconds,
+										3,
+									)
+									if (!retried) yield* sync.recordExhaustedFailure(message.body)
+									yield* Effect.logWarning("local VCS queue message failed").pipe(
+										Effect.annotateLogs({
+											lane: laneName,
+											attempts: message.attempts,
+											error: Cause.pretty(cause),
+										}),
+									)
+								}),
+							),
+						)
+					}),
+				)
+			yield* Effect.forkScoped(processLane("vcs-sync"))
+			yield* Effect.forkScoped(processLane("vcs-backfill"))
+			yield* Effect.forkScoped(processLane("vcs-ci"))
+			yield* Effect.forkScoped(processLane("repo-scan"))
+		}),
+	).pipe(Layer.provide(Layer.mergeAll(vcsSyncLive, vcsDependencyLive)))
+	const vcsScheduledSyncLive = VcsScheduledSyncService.layer.pipe(Layer.provide(vcsDependencyLive))
+	const vcsSchedulerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const scheduled = yield* VcsScheduledSyncService
+			const syncTick = scheduled.runScheduledSync.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local scheduled VCS sync failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			const auditTick = scheduled.runRuleSuiteScan.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local VCS audit scan failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			yield* Effect.forkScoped(syncTick.pipe(Effect.schedule(Schedule.spaced(Duration.hours(12)))))
+			yield* Effect.forkScoped(auditTick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(15)))))
+		}),
+	).pipe(Layer.provide(vcsScheduledSyncLive))
 	const notificationDispatcherLive = Layer.effect(NotificationDispatcher, NotificationDispatcher.make).pipe(
 		Layer.provide(destinationDeliveryLive),
 	)
@@ -616,6 +736,19 @@ export const makeLocalApiComposition = async (
 		RailwayMetricsService.layer,
 		FleetConnectionService.layer,
 	).pipe(Layer.provide(integrationDependencyLive))
+	const cloudflareProvidersLive = Layer.mergeAll(
+		CloudflareOAuthService.layer,
+		CloudflareAnalyticsService.layer,
+	).pipe(Layer.provide(Layer.mergeAll(integrationDependencyLive, warehouseLive)))
+	const supabaseProvidersLive = Layer.mergeAll(
+		SupabaseOAuthService.layer,
+		SupabaseConnectionService.layer,
+		SupabaseLogsService.layer,
+		SupabaseInsightsService.layer,
+	).pipe(Layer.provide(integrationDependencyLive))
+	const vercelProvidersLive = VercelIntegrationService.layer.pipe(
+		Layer.provide(Layer.mergeAll(integrationDependencyLive, IntegrationCostLifecycle.noop)),
+	)
 	const railwaySchedulerLive = Layer.effectDiscard(
 		Effect.gen(function* () {
 			const railway = yield* RailwayMetricsService
@@ -631,6 +764,55 @@ export const makeLocalApiComposition = async (
 			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
 		}),
 	).pipe(Layer.provide(tokenIntegrationProvidersLive))
+	const cloudflareSchedulerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const cloudflare = yield* CloudflareAnalyticsService
+			const tick = cloudflare.pollAllOrgs.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local Cloudflare analytics poll failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+		}),
+	).pipe(Layer.provide(cloudflareProvidersLive))
+	const vercelSchedulerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const vercel = yield* VercelIntegrationService
+			const tick = vercel.pollAllOrgs.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local Vercel poll failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+		}),
+	).pipe(Layer.provide(vercelProvidersLive))
+	const supabaseSchedulerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const connections = yield* SupabaseConnectionService
+			const logs = yield* SupabaseLogsService
+			const insights = yield* SupabaseInsightsService
+			const tick = Effect.all([connections.discoverAllOrgs, logs.pollAllOrgs, insights.pollAllOrgs], {
+				concurrency: 3,
+			}).pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local Supabase poll failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+		}),
+	).pipe(Layer.provide(supabaseProvidersLive))
 	const searchConsoleSchedulerLive = Layer.effectDiscard(
 		Effect.gen(function* () {
 			const importer = yield* SearchConsoleImportService
@@ -716,6 +898,9 @@ export const makeLocalApiComposition = async (
 		alertSchedulerLive,
 		searchConsoleSchedulerLive,
 		railwaySchedulerLive,
+		cloudflareSchedulerLive,
+		vercelSchedulerLive,
+		supabaseSchedulerLive,
 		AwsConnectionService.layer,
 		AwsIngestService.layer,
 		ChatWorkspaceService.layer,
@@ -723,6 +908,14 @@ export const makeLocalApiComposition = async (
 		GcpConnectorService.layer,
 		searchConsoleProvidersLive,
 		tokenIntegrationProvidersLive,
+		cloudflareProvidersLive,
+		supabaseProvidersLive,
+		vercelProvidersLive,
+		vcsServicesLive,
+		vcsSyncLive,
+		vcsQueueWorkersLive,
+		vcsSchedulerLive,
+		auditTrailLive,
 		PlanetScaleOAuthService.layer,
 		PlanetScaleConnectionService.layer,
 		PlanetScaleService.layer,
@@ -743,6 +936,7 @@ export const makeLocalApiComposition = async (
 		Layer.provideMerge(
 			Layer.mergeAll(
 				localFeaturePortsLive,
+				LocalQueueProducersLive,
 				platformLive,
 				databaseLayer,
 				alertRuntimeLive,
@@ -768,7 +962,7 @@ export const makeLocalApiComposition = async (
 		Layer.provide(HttpAiTriageLive),
 		Layer.provide(HttpOpenRouterKeyLive),
 		Layer.provide(HttpLocalBillingLive),
-		Layer.provide(HttpLocalIntegrationsLive),
+		Layer.provide(HttpIntegrationsLive),
 		Layer.provide(ApiErrorBoundaryLive),
 	)
 	const v2Routes = HttpApiBuilder.layer(LocalV2Api).pipe(
@@ -783,6 +977,7 @@ export const makeLocalApiComposition = async (
 		queryRoutes,
 		v2Routes,
 		IntegrationsCallbackRouter,
+		VcsWebhookRouter,
 		makeLocalSyncRouter(pglite),
 		Layer.fresh(NotFoundRouter),
 	).pipe(
