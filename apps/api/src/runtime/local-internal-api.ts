@@ -16,6 +16,7 @@ import {
 	InfraSurfaceLiteral,
 	InfraSurfacesResponse,
 	IntegrationsConfigurationError,
+	IntegrationsConnectionChangedError,
 	IntegrationsForbiddenError,
 	IntegrationsNotConnectedError,
 	IntegrationsPersistenceError,
@@ -34,7 +35,12 @@ import {
 	RailwayConnectRequest,
 	RailwayIntegrationStatus,
 	requires,
+	SearchConsoleAvailableSitesResponse,
+	SearchConsoleDisconnectResponse,
 	SearchConsoleIntegrationStatus,
+	SearchConsolePrimeResponse,
+	SearchConsoleSaveSitesRequest,
+	SearchConsoleSiteStatus,
 	SearchConsoleStartConnectRequest,
 	SearchConsoleStartConnectResponse,
 	SupabaseConnectRequest,
@@ -54,6 +60,15 @@ import { makeDashboardReads } from "@maple/backend-core/queries/dashboard-reads"
 import { WarehouseQueryService } from "@maple/backend-core/warehouse/WarehouseQueryService"
 import { QueryEngineService } from "@maple/backend-core/warehouse/QueryEngineService"
 import { LinearOAuthService } from "@maple/backend-integrations/oauth/LinearOAuthService"
+import {
+	GOOGLE_CALLBACK_PATH,
+	GoogleOAuthService,
+} from "@maple/backend-integrations/oauth/GoogleOAuthService"
+import {
+	SearchConsoleService,
+	type SearchConsoleStatus,
+} from "@maple/backend-integrations/SearchConsoleService"
+import { SearchConsoleImportService } from "@maple/backend-integrations/SearchConsoleImportService"
 import { Env } from "@maple/backend-platform/Env"
 import * as Policy from "@maple/domain/policy"
 import { HttpServerRequest } from "effect/http"
@@ -87,6 +102,7 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 	.add(
 		HttpApiEndpoint.get("searchConsoleStatus", "/google-search-console/status", {
 			success: SearchConsoleIntegrationStatus,
+			error: IntegrationsPersistenceError,
 		}),
 	)
 	.add(
@@ -161,7 +177,49 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 		HttpApiEndpoint.post("searchConsoleStart", "/google-search-console/start", {
 			payload: SearchConsoleStartConnectRequest,
 			success: SearchConsoleStartConnectResponse,
-			error: [IntegrationsConfigurationError],
+			error: [IntegrationsForbiddenError, IntegrationsConfigurationError, IntegrationsPersistenceError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.get("searchConsoleSites", "/google-search-console/sites", {
+			success: SearchConsoleAvailableSitesResponse,
+			error: [
+				IntegrationsForbiddenError,
+				IntegrationsNotConnectedError,
+				IntegrationsRevokedError,
+				IntegrationsValidationError,
+				IntegrationsConfigurationError,
+				IntegrationsUpstreamError,
+				IntegrationsPersistenceError,
+			],
+		}).annotate(EndpointAccess, handlerChecks("integrations:manage")),
+	)
+	.add(
+		HttpApiEndpoint.put("searchConsoleSaveSites", "/google-search-console/sites", {
+			payload: SearchConsoleSaveSitesRequest,
+			success: SearchConsoleIntegrationStatus,
+			error: [
+				IntegrationsForbiddenError,
+				IntegrationsNotConnectedError,
+				IntegrationsConnectionChangedError,
+				IntegrationsRevokedError,
+				IntegrationsValidationError,
+				IntegrationsConfigurationError,
+				IntegrationsUpstreamError,
+				IntegrationsPersistenceError,
+			],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("searchConsoleDisconnect", "/google-search-console", {
+			success: SearchConsoleDisconnectResponse,
+			error: [IntegrationsForbiddenError, IntegrationsPersistenceError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("searchConsolePrime", "/google-search-console/prime", {
+			success: SearchConsolePrimeResponse,
+			error: [IntegrationsForbiddenError, IntegrationsPersistenceError],
 		}),
 	)
 	.add(
@@ -289,6 +347,9 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 		const warehouse = yield* WarehouseQueryService
 		const queryEngine = yield* QueryEngineService
 		const linear = yield* LinearOAuthService
+		const google = yield* GoogleOAuthService
+		const searchConsole = yield* SearchConsoleService
+		const searchConsoleImport = yield* SearchConsoleImportService
 		const env = yield* Env
 		const { runQuery } = makeDashboardReads({ warehouse, queryEngine })
 		const linearStatus = Effect.fn("HttpLocalIntegrations.linearStatus")(function* () {
@@ -310,6 +371,34 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 						features: yield* linear.getFeatures(tenant.orgId),
 					})
 		})
+		const requireIntegrationManager = (permissions: Policy.Grants) =>
+			Policy.check(
+				permissions,
+				"integrations:manage",
+				(denial) => new IntegrationsForbiddenError({ message: denial.message }),
+			)
+		const toSearchConsoleStatus = (status: SearchConsoleStatus) =>
+			new SearchConsoleIntegrationStatus({
+				configured: status.configured,
+				connected: status.connection !== null,
+				accountEmail: status.connection?.accountEmail ?? null,
+				connectedByUserId: status.connection?.connectedByUserId ?? null,
+				revoked: status.connection?.revoked ?? false,
+				sites: Arr.map(
+					status.sites,
+					(site) =>
+						new SearchConsoleSiteStatus({
+							id: site.id,
+							siteUrl: site.siteUrl,
+							permissionLevel: site.permissionLevel,
+							enabled: site.enabled,
+							watermarkDate: site.watermarkDate,
+							backfillDate: site.backfillDate,
+							lastSyncedAt: site.lastSyncedAt,
+							lastError: site.lastError,
+						}),
+				),
+			})
 		const trustedCallbackUrl = (path: string) =>
 			Effect.gen(function* () {
 				const request = yield* HttpServerRequest.HttpServerRequest
@@ -352,7 +441,7 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 			.handle("oauthComplete", ({ payload }) =>
 				Effect.gen(function* () {
 					const tenant = yield* CurrentTenant.Context
-					if (payload.flow !== "linear") {
+					if (payload.flow !== "linear" && payload.flow !== "google") {
 						return oauthResponse(
 							"error",
 							`${payload.flow} connection completion is not enabled in this local build yet`,
@@ -368,7 +457,9 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 					if (providerError !== null) {
 						return oauthResponse(
 							"error",
-							params.get("error_description") || providerError || "Linear returned an error",
+							params.get("error_description") ||
+								providerError ||
+								`${payload.flow} returned an error`,
 						)
 					}
 					const code = params.get("code")
@@ -376,38 +467,52 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 					if (code === null || state === null || code === "" || state === "") {
 						return oauthResponse("error", "Missing code or state in callback")
 					}
-					return yield* linear
-						.completeConnect(code, state, { orgId: tenant.orgId, userId: tenant.userId })
-						.pipe(
-							Effect.as(
-								oauthResponse("success", "You can close this window and return to Maple."),
-							),
-							Effect.catch((error) =>
-								Effect.succeed(
-									oauthResponse(
-										"error",
-										error._tag === "@maple/http/errors/IntegrationsValidationError" ||
-											error._tag === "@maple/http/errors/IntegrationsUpstreamError"
-											? error.message
-											: "Failed to complete the Linear connection",
-									),
+					const initiator = { orgId: tenant.orgId, userId: tenant.userId }
+					const completion =
+						payload.flow === "linear"
+							? linear
+									.completeConnect(code, state, initiator)
+									.pipe(
+										Effect.as(
+											oauthResponse(
+												"success",
+												"You can close this window and return to Maple.",
+											),
+										),
+									)
+							: google
+									.completeConnect(code, state, initiator)
+									.pipe(
+										Effect.as(
+											oauthResponse(
+												"success",
+												"Authorization complete. Choose which Search Console properties to import back in Maple.",
+											),
+										),
+									)
+					const label = payload.flow === "linear" ? "Linear" : "Google Search Console"
+					return yield* completion.pipe(
+						Effect.catch((error) =>
+							Effect.succeed(
+								oauthResponse(
+									"error",
+									error._tag === "@maple/http/errors/IntegrationsValidationError" ||
+										error._tag === "@maple/http/errors/IntegrationsUpstreamError" ||
+										error._tag === "@maple/http/errors/IntegrationsConfigurationError"
+										? error.message
+										: `Failed to complete the ${label} connection`,
 								),
 							),
-						)
+						),
+					)
 				}),
 			)
 			.handle("linearStatus", () => linearStatus())
 			.handle("searchConsoleStatus", () =>
-				Effect.succeed(
-					new SearchConsoleIntegrationStatus({
-						configured: false,
-						connected: false,
-						accountEmail: null,
-						connectedByUserId: null,
-						revoked: false,
-						sites: [],
-					}),
-				),
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					return toSearchConsoleStatus(yield* searchConsole.getStatus(tenant.orgId))
+				}),
 			)
 			.handle("cloudflareStatus", () =>
 				Effect.succeed(
@@ -564,7 +669,64 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 					return new LinearDisconnectResponse(disconnected)
 				}),
 			)
-			.handle("searchConsoleStart", () => Effect.fail(integrationUnconfigured("Google Search Console")))
+			.handle("searchConsoleStart", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					const callbackUrl = yield* trustedCallbackUrl(GOOGLE_CALLBACK_PATH)
+					const result = yield* startedFromDashboard(env)(
+						google.startConnect(tenant.orgId, tenant.userId, {
+							callbackUrl,
+							...Option.match(Option.fromUndefinedOr(payload.returnTo), {
+								onNone: () => undefined,
+								onSome: (returnTo) => ({ returnTo }),
+							}),
+						}),
+					)
+					return new SearchConsoleStartConnectResponse(result)
+				}),
+			)
+			.handle("searchConsoleSites", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return new SearchConsoleAvailableSitesResponse({
+						sites: yield* searchConsole.listAvailableSites(tenant.orgId),
+					})
+				}),
+			)
+			.handle("searchConsoleSaveSites", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					yield* searchConsole.saveSites(tenant.orgId, payload.siteUrls)
+					return toSearchConsoleStatus(yield* searchConsole.getStatus(tenant.orgId))
+				}),
+			)
+			.handle("searchConsoleDisconnect", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return new SearchConsoleDisconnectResponse(yield* google.disconnect(tenant.orgId))
+				}),
+			)
+			.handle("searchConsolePrime", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					const summary = yield* Effect.timeoutOption(
+						searchConsoleImport.importOrg(tenant.orgId),
+						"20 seconds",
+					)
+					return new SearchConsolePrimeResponse({
+						connected: Option.match(summary, {
+							onNone: () => true,
+							onSome: (value) => value.connected,
+						}),
+						complete: Option.isSome(summary),
+					})
+				}),
+			)
 			.handle("cloudflareStart", () => Effect.fail(integrationUnavailable("Cloudflare")))
 			.handle("railwayConnect", () => Effect.fail(integrationUnavailable("Railway")))
 			.handle("fleetConnect", () => Effect.fail(integrationUnavailable("Fleet")))

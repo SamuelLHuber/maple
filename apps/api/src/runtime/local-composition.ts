@@ -40,6 +40,7 @@ import {
 	LinearOAuthClientSecret,
 	PlanetScaleOAuthClientSecret,
 	PreviewSigninKey,
+	SearchConsoleClientSecret,
 	StatusDomainsApiToken,
 	SupabaseOAuthClientSecret,
 	SupportSlackBotToken,
@@ -74,6 +75,9 @@ import { InvestigationAlertHooks } from "@maple/backend-errors/investigation-ale
 import { NotificationDispatcher } from "@maple/backend-notifications/NotificationDispatcher"
 import { LinearIssueTracker } from "@maple/backend-notifications/LinearIssueTracker"
 import { LinearOAuthService } from "@maple/backend-integrations/oauth/LinearOAuthService"
+import { GoogleOAuthService } from "@maple/backend-integrations/oauth/GoogleOAuthService"
+import { SearchConsoleService } from "@maple/backend-integrations/SearchConsoleService"
+import { SearchConsoleImportService } from "@maple/backend-integrations/SearchConsoleImportService"
 import { SignalPresenceService } from "@maple/backend-core/org/SignalPresenceService"
 import { TelemetryReadService } from "@maple/backend-core/warehouse/TelemetryReadService"
 import { UsersReadService } from "@maple/backend-observability/users/UsersReadService"
@@ -324,6 +328,7 @@ export const makeLocalApiComposition = async (
 	const optionalIntegrationSecretsLive = Layer.mergeAll(
 		ApnsPrivateKey.layer,
 		LinearOAuthClientSecret.layer,
+		SearchConsoleClientSecret.layer,
 		PlanetScaleOAuthClientSecret.layer,
 		SupabaseOAuthClientSecret.layer,
 		StatusDomainsApiToken.layer,
@@ -331,11 +336,24 @@ export const makeLocalApiComposition = async (
 	).pipe(Layer.provide(config))
 
 	const orgProductLive = OrgProductService.layer.pipe(Layer.provide(platformLive))
+	const integrationDependencyLive = Layer.mergeAll(
+		platformLive,
+		databaseLayer,
+		optionalIntegrationSecretsLive,
+	)
 	const deliveryProvidersLive = Layer.mergeAll(
 		LinearOAuthService.layer,
 		LinearIssueTracker.layer,
 		MobilePushService.layer,
-	).pipe(Layer.provide(Layer.mergeAll(platformLive, databaseLayer, optionalIntegrationSecretsLive)))
+	).pipe(Layer.provide(integrationDependencyLive))
+	const googleOAuthLive = GoogleOAuthService.layer.pipe(Layer.provide(integrationDependencyLive))
+	const searchConsoleProvidersLive = Layer.mergeAll(
+		googleOAuthLive,
+		SearchConsoleService.layer,
+		Layer.effect(SearchConsoleImportService, SearchConsoleImportService.make).pipe(
+			Layer.provide(Layer.mergeAll(platformLive, databaseLayer, warehouseLive, googleOAuthLive)),
+		),
+	).pipe(Layer.provide(integrationDependencyLive))
 	const orgClickHouseLive = OrgClickHouseRuntimeConfig.layer.pipe(
 		Layer.provide(Layer.mergeAll(platformLive, databaseLayer)),
 	)
@@ -592,6 +610,21 @@ export const makeLocalApiComposition = async (
 		LocalOrganizationServiceLive,
 		promqlLive,
 	)
+	const searchConsoleSchedulerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const importer = yield* SearchConsoleImportService
+			const tick = importer.pollAllSites.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local Search Console import tick failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+		}),
+	).pipe(Layer.provide(searchConsoleProvidersLive))
 	const alertSchedulerLive = Layer.effectDiscard(
 		Effect.gen(function* () {
 			const alerts = yield* AlertsService
@@ -660,11 +693,13 @@ export const makeLocalApiComposition = async (
 		orgClickHouseLive,
 		ReplayBlobStore.layer,
 		alertSchedulerLive,
+		searchConsoleSchedulerLive,
 		AwsConnectionService.layer,
 		AwsIngestService.layer,
 		ChatWorkspaceService.layer,
 		ExternalDataSourceServiceLive,
 		GcpConnectorService.layer,
+		searchConsoleProvidersLive,
 		PlanetScaleOAuthService.layer,
 		PlanetScaleConnectionService.layer,
 		PlanetScaleService.layer,
