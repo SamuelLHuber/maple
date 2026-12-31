@@ -45,6 +45,7 @@ import {
 	LinearOAuthClientSecret,
 	PlanetScaleOAuthClientSecret,
 	PreviewSigninKey,
+	SandboxInternalServiceToken,
 	SearchConsoleClientSecret,
 	StatusDomainsApiToken,
 	SupabaseOAuthClientSecret,
@@ -96,6 +97,16 @@ import { VcsServicesLive } from "@maple/backend-vcs/layers"
 import { pullRequestEventSinkFanout } from "@maple/backend-vcs/PullRequestEventSink"
 import { CiTraceSinkLive } from "@maple/backend-vcs/ci-traces/CiTraceService"
 import { DependencyScanSinkLive } from "@maple/backend-security/dependency-scan/DependencyScanner"
+import { RepoScanSinkFromSandbox } from "@maple/backend-security/repo-scan/live"
+import { PrReviewService } from "@maple/backend-pr-review/PrReviewService"
+import { FindingEmbedder } from "@maple/backend-pr-review/FindingEmbedder"
+import { prReviewPullRequestHandler } from "@maple/backend-pr-review/pull-request-review-handler"
+import {
+	PullRequestChecklistSinkLive,
+	PullRequestCiApprovalSinkLive,
+	PullRequestCommentSinkLive,
+} from "@maple/backend-pr-review/pull-request-comment-handler"
+import { SandboxFetcher } from "@maple/backend-platform/bindings"
 import { AuditTrailEventSinkLive, AuditTrailService } from "@maple/backend-core/audit-trail/AuditTrailService"
 import { fixVerificationPullRequestHandler } from "@maple/backend-errors/pull-request-sink-live"
 import { PullRequestLookupLive } from "@maple/backend-errors/pull-request-lookup-live"
@@ -364,6 +375,7 @@ export const makeLocalApiComposition = async (
 		GithubAppPrivateKey.layer,
 		GithubAppWebhookSecret.layer,
 		LinearOAuthClientSecret.layer,
+		SandboxInternalServiceToken.layer,
 		SearchConsoleClientSecret.layer,
 		PlanetScaleOAuthClientSecret.layer,
 		SupabaseOAuthClientSecret.layer,
@@ -381,6 +393,7 @@ export const makeLocalApiComposition = async (
 		integrationDependencyLive,
 		warehouseLive,
 		LocalQueueProducersLive,
+		Layer.succeed(SandboxFetcher, Option.none()),
 	)
 	const vcsServicesLive = VcsServicesLive.pipe(Layer.provide(vcsDependencyLive))
 	const pullRequestLookupLive = PullRequestLookupLive.pipe(Layer.provide(vcsDependencyLive))
@@ -510,15 +523,29 @@ export const makeLocalApiComposition = async (
 		IssueFixVerificationService.make,
 	).pipe(Layer.provide(Layer.mergeAll(errorActorsLive, errorWorkflowLive, pullRequestLookupLive)))
 	const auditEventSinkLive = AuditTrailEventSinkLive.pipe(Layer.provide(auditTrailLive))
-	const fixVerificationEventSinkLive = pullRequestEventSinkFanout([
+	const prReviewLive = PrReviewService.layer.pipe(
+		Layer.provide(vcsServicesLive),
+		Layer.provide(vcsDependencyLive),
+		Layer.provide(FindingEmbedder.none),
+	)
+	const pullRequestEventSinkLive = pullRequestEventSinkFanout<
+		IssueFixVerificationService | PrReviewService
+	>([
 		{ name: "fix-verification", handler: fixVerificationPullRequestHandler },
-	]).pipe(Layer.provide(issueFixVerificationLive))
+		{ name: "pr-review", handler: prReviewPullRequestHandler },
+	]).pipe(Layer.provide(issueFixVerificationLive), Layer.provide(prReviewLive))
 	const vcsSyncLive = VcsSyncService.layer.pipe(
-		Layer.provide(fixVerificationEventSinkLive),
+		Layer.provide(pullRequestEventSinkLive),
+		Layer.provide(PullRequestCommentSinkLive),
+		Layer.provide(PullRequestCiApprovalSinkLive),
+		Layer.provide(PullRequestChecklistSinkLive.pipe(Layer.provide(prReviewLive))),
 		Layer.provide(auditEventSinkLive),
 		Layer.provide(CiTraceSinkLive),
 		Layer.provide(DependencyScanSinkLive),
+		Layer.provide(RepoScanSinkFromSandbox),
+		Layer.provide(vcsServicesLive),
 		Layer.provide(vcsDependencyLive),
+		Layer.provide(FindingEmbedder.none),
 	)
 	const vcsQueueWorkersLive = Layer.effectDiscard(
 		Effect.gen(function* () {
@@ -529,6 +556,11 @@ export const makeLocalApiComposition = async (
 					Effect.gen(function* () {
 						const message = yield* lanes.take(laneName)
 						yield* sync.processMessage(message.body).pipe(
+							Effect.tap(() =>
+								Effect.logInfo("local VCS queue message processed").pipe(
+									Effect.annotateLogs({ lane: laneName, attempts: message.attempts }),
+								),
+							),
 							Effect.catchCause((cause) =>
 								Effect.gen(function* () {
 									if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt
