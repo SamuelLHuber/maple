@@ -73,6 +73,9 @@ import {
 import { SearchConsoleImportService } from "@maple/backend-integrations/SearchConsoleImportService"
 import { RailwayMetricsService } from "@maple/backend-integrations/RailwayMetricsService"
 import { FleetConnectionService } from "@maple/backend-security/device-security/FleetConnectionService"
+import { PlanetScaleConnectionService } from "@maple/backend-integrations/PlanetScaleConnectionService"
+import { GcpConnectorService } from "@maple/backend-integrations/GcpConnectorService"
+import { AwsConnectionService } from "@maple/backend-integrations/AwsConnectionService"
 import { Env } from "@maple/backend-platform/Env"
 import * as Policy from "@maple/domain/policy"
 import { HttpServerRequest } from "effect/http"
@@ -381,6 +384,9 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 		const searchConsoleImport = yield* SearchConsoleImportService
 		const railway = yield* RailwayMetricsService
 		const fleet = yield* FleetConnectionService
+		const planetscale = yield* PlanetScaleConnectionService
+		const gcp = yield* GcpConnectorService
+		const aws = yield* AwsConnectionService
 		const env = yield* Env
 		const { runQuery } = makeDashboardReads({ warehouse, queryEngine })
 		const linearStatus = Effect.fn("HttpLocalIntegrations.linearStatus")(function* () {
@@ -464,10 +470,21 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 								Effect.orElseSucceed(() => false),
 							),
 							vercel: false,
-							planetscale: false,
-							gcp: false,
+							planetscale: yield* planetscale.getStatus(tenant.orgId).pipe(
+								Effect.map((status) => status.connected),
+								Effect.orElseSucceed(() => false),
+							),
+							gcp: yield* gcp.status(tenant.orgId).pipe(
+								Effect.map((status) =>
+									Arr.some(status.connectors, (connector) => connector.metricsEnabled),
+								),
+								Effect.orElseSucceed(() => false),
+							),
 							supabase: false,
-							aws: false,
+							aws: yield* aws.status(tenant.orgId).pipe(
+								Effect.map((status) => status.connections.length > 0),
+								Effect.orElseSucceed(() => false),
+							),
 						},
 					})
 				}),
