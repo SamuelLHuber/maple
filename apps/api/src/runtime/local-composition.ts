@@ -254,6 +254,7 @@ export const makeLocalApiComposition = async (
 	const sessionSigningSecret = ensureLocalSecret(options.dataDir, "session-signing-secret")
 	const config = ConfigProvider.layer(
 		ConfigProvider.fromUnknown({
+			...process.env,
 			PORT: "0",
 			TINYBIRD_HOST: "http://127.0.0.1:1",
 			TINYBIRD_TOKEN: "local-unused",
