@@ -16,11 +16,21 @@ import {
 	InfraSurfaceLiteral,
 	InfraSurfacesResponse,
 	IntegrationsConfigurationError,
+	IntegrationsForbiddenError,
+	IntegrationsNotConnectedError,
+	IntegrationsPersistenceError,
+	IntegrationsRevokedError,
+	IntegrationsUpstreamError,
 	IntegrationsValidationError,
+	LinearDisconnectResponse,
+	LinearFeatureSettingsRequest,
 	LinearIntegrationStatus,
 	LinearStartConnectRequest,
 	LinearStartConnectResponse,
+	LinearTeamsListResponse,
 	MapleInternalApi,
+	OAuthCompleteRequest,
+	OAuthCompleteResponse,
 	RailwayConnectRequest,
 	RailwayIntegrationStatus,
 	requires,
@@ -37,14 +47,31 @@ import {
 } from "@maple/domain/http"
 import { OPENROUTER_BYOK_FEATURE_ID, STARTUP_PLAN_ID } from "@maple/domain/billing"
 import { STORAGE_FEATURE_IDS } from "@maple/domain/storage-pricing"
-import { Array as Arr, Effect, Schema } from "effect"
+import { Array as Arr, Effect, Option, Schema, String as Str } from "effect"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { Queries } from "@maple/backend-core/queries/registry"
 import { makeDashboardReads } from "@maple/backend-core/queries/dashboard-reads"
 import { WarehouseQueryService } from "@maple/backend-core/warehouse/WarehouseQueryService"
 import { QueryEngineService } from "@maple/backend-core/warehouse/QueryEngineService"
+import { LinearOAuthService } from "@maple/backend-integrations/oauth/LinearOAuthService"
+import { Env } from "@maple/backend-platform/Env"
+import * as Policy from "@maple/domain/policy"
+import { HttpServerRequest } from "effect/http"
+import { LINEAR_CALLBACK_PATH } from "../routes/integrations-callback.http"
+import {
+	isTrustedCallbackOrigin,
+	resolveRequestOrigin,
+	startedFromDashboard,
+} from "../routes/v2/integrations.http"
 
 const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
+	.add(
+		HttpApiEndpoint.post("oauthComplete", "/oauth/complete", {
+			payload: OAuthCompleteRequest,
+			success: OAuthCompleteResponse,
+			error: IntegrationsForbiddenError,
+		}).annotate(EndpointAccess, handlerChecks("integrations:manage", "devices:connect")),
+	)
 	.add(
 		HttpApiEndpoint.post("infraSurfaces", "/infra-surfaces", {
 			payload: InfraPresenceRequest,
@@ -54,6 +81,7 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 	.add(
 		HttpApiEndpoint.get("linearStatus", "/linear/status", {
 			success: LinearIntegrationStatus,
+			error: IntegrationsPersistenceError,
 		}),
 	)
 	.add(
@@ -95,7 +123,38 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 		HttpApiEndpoint.post("linearStart", "/linear/start", {
 			payload: LinearStartConnectRequest,
 			success: LinearStartConnectResponse,
-			error: [IntegrationsValidationError],
+			error: [
+				IntegrationsForbiddenError,
+				IntegrationsValidationError,
+				IntegrationsUpstreamError,
+				IntegrationsPersistenceError,
+			],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.get("linearTeams", "/linear/teams", {
+			success: LinearTeamsListResponse,
+			error: [
+				IntegrationsForbiddenError,
+				IntegrationsValidationError,
+				IntegrationsNotConnectedError,
+				IntegrationsRevokedError,
+				IntegrationsUpstreamError,
+				IntegrationsPersistenceError,
+			],
+		}).annotate(EndpointAccess, handlerChecks("alerts:manage", "integrations:manage")),
+	)
+	.add(
+		HttpApiEndpoint.patch("linearFeatures", "/linear/features", {
+			payload: LinearFeatureSettingsRequest,
+			success: LinearIntegrationStatus,
+			error: [IntegrationsForbiddenError, IntegrationsNotConnectedError, IntegrationsPersistenceError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("linearDisconnect", "/linear", {
+			success: LinearDisconnectResponse,
+			error: [IntegrationsForbiddenError, IntegrationsPersistenceError],
 		}),
 	)
 	.add(
@@ -229,7 +288,41 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 	Effect.gen(function* () {
 		const warehouse = yield* WarehouseQueryService
 		const queryEngine = yield* QueryEngineService
+		const linear = yield* LinearOAuthService
+		const env = yield* Env
 		const { runQuery } = makeDashboardReads({ warehouse, queryEngine })
+		const linearStatus = Effect.fn("HttpLocalIntegrations.linearStatus")(function* () {
+			const tenant = yield* CurrentTenant.Context
+			const status = yield* linear.getStatus(tenant.orgId)
+			return status.connected
+				? new LinearIntegrationStatus({
+						connected: true,
+						workspaceName: status.workspaceName,
+						connectedByUserId: status.connectedByUserId,
+						revoked: status.revoked,
+						features: status.features,
+					})
+				: new LinearIntegrationStatus({
+						connected: false,
+						workspaceName: null,
+						connectedByUserId: null,
+						revoked: false,
+						features: yield* linear.getFeatures(tenant.orgId),
+					})
+		})
+		const trustedCallbackUrl = (path: string) =>
+			Effect.gen(function* () {
+				const request = yield* HttpServerRequest.HttpServerRequest
+				const origin = resolveRequestOrigin(request)
+				if (!isTrustedCallbackOrigin(origin, env)) {
+					return yield* new IntegrationsForbiddenError({
+						message: "Integrations cannot be connected from this host",
+					})
+				}
+				return `${Str.replace(/\/+$/, "")(origin)}${path}`
+			})
+		const oauthResponse = (status: "success" | "error", message: string) =>
+			new OAuthCompleteResponse({ status, message, chat: null })
 		return handlers
 			.handle("infraSurfaces", ({ payload }) =>
 				Effect.gen(function* () {
@@ -256,16 +349,54 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 					})
 				}),
 			)
-			.handle("linearStatus", () =>
-				Effect.succeed(
-					new LinearIntegrationStatus({
-						connected: false,
-						workspaceName: null,
-						connectedByUserId: null,
-						revoked: false,
-					}),
-				),
+			.handle("oauthComplete", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					if (payload.flow !== "linear") {
+						return oauthResponse(
+							"error",
+							`${payload.flow} connection completion is not enabled in this local build yet`,
+						)
+					}
+					yield* Policy.check(
+						tenant.permissions,
+						"integrations:manage",
+						(denial) => new IntegrationsForbiddenError({ message: denial.message }),
+					)
+					const params = new URLSearchParams(payload.query)
+					const providerError = params.get("error")
+					if (providerError !== null) {
+						return oauthResponse(
+							"error",
+							params.get("error_description") || providerError || "Linear returned an error",
+						)
+					}
+					const code = params.get("code")
+					const state = params.get("state")
+					if (code === null || state === null || code === "" || state === "") {
+						return oauthResponse("error", "Missing code or state in callback")
+					}
+					return yield* linear
+						.completeConnect(code, state, { orgId: tenant.orgId, userId: tenant.userId })
+						.pipe(
+							Effect.as(
+								oauthResponse("success", "You can close this window and return to Maple."),
+							),
+							Effect.catch((error) =>
+								Effect.succeed(
+									oauthResponse(
+										"error",
+										error._tag === "@maple/http/errors/IntegrationsValidationError" ||
+											error._tag === "@maple/http/errors/IntegrationsUpstreamError"
+											? error.message
+											: "Failed to complete the Linear connection",
+									),
+								),
+							),
+						)
+				}),
 			)
+			.handle("linearStatus", () => linearStatus())
 			.handle("searchConsoleStatus", () =>
 				Effect.succeed(
 					new SearchConsoleIntegrationStatus({
@@ -369,7 +500,70 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 					}),
 				),
 			)
-			.handle("linearStart", () => Effect.fail(integrationUnavailable("Linear")))
+			.handle("linearStart", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* Policy.check(
+						tenant.permissions,
+						"integrations:manage",
+						(denial) => new IntegrationsForbiddenError({ message: denial.message }),
+					)
+					const callbackUrl = yield* trustedCallbackUrl(LINEAR_CALLBACK_PATH)
+					const result = yield* startedFromDashboard(env)(
+						linear.startConnect(tenant.orgId, tenant.userId, {
+							callbackUrl,
+							...Option.match(Option.fromUndefinedOr(payload.returnTo), {
+								onNone: () => undefined,
+								onSome: (returnTo) => ({ returnTo }),
+							}),
+						}),
+					)
+					return new LinearStartConnectResponse(result)
+				}),
+			)
+			.handle("linearTeams", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					if (!Policy.can(tenant.permissions, "alerts:manage")) {
+						yield* Policy.check(
+							tenant.permissions,
+							"integrations:manage",
+							(denial) => new IntegrationsForbiddenError({ message: denial.message }),
+						)
+					}
+					return new LinearTeamsListResponse({ teams: yield* linear.listTeams(tenant.orgId) })
+				}),
+			)
+			.handle("linearFeatures", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* Policy.check(
+						tenant.permissions,
+						"integrations:manage",
+						(denial) => new IntegrationsForbiddenError({ message: denial.message }),
+					)
+					const current = yield* linear.getStatus(tenant.orgId)
+					if (!current.connected) {
+						return yield* new IntegrationsNotConnectedError({
+							message: "Linear is not connected",
+						})
+					}
+					yield* linear.setFeatures(tenant.orgId, tenant.userId, payload)
+					return yield* linearStatus()
+				}),
+			)
+			.handle("linearDisconnect", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* Policy.check(
+						tenant.permissions,
+						"integrations:manage",
+						(denial) => new IntegrationsForbiddenError({ message: denial.message }),
+					)
+					const disconnected = yield* linear.disconnect(tenant.orgId)
+					return new LinearDisconnectResponse(disconnected)
+				}),
+			)
 			.handle("searchConsoleStart", () => Effect.fail(integrationUnconfigured("Google Search Console")))
 			.handle("cloudflareStart", () => Effect.fail(integrationUnavailable("Cloudflare")))
 			.handle("railwayConnect", () => Effect.fail(integrationUnavailable("Railway")))

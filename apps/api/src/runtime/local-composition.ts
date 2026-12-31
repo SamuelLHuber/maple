@@ -148,6 +148,7 @@ import { HttpOpenRouterKeyLive } from "../routes/internal/openrouter-key.http"
 import { HttpRolesLive } from "../routes/internal/roles.http"
 import { SavedViewsService } from "../services/saved-views/SavedViewsService"
 import { NotFoundRouter } from "../routes/not-found.http"
+import { IntegrationsCallbackRouter } from "../routes/integrations-callback.http"
 import { V2TransportErrorBoundaryLive } from "../routes/v2/error-envelope"
 import { DashboardPersistenceService } from "@maple/backend-observability/dashboards/DashboardPersistenceService"
 import { SharedDashboardService } from "@maple/backend-observability/dashboards/SharedDashboardService"
@@ -723,6 +724,7 @@ export const makeLocalApiComposition = async (
 		authRoutes,
 		queryRoutes,
 		v2Routes,
+		IntegrationsCallbackRouter,
 		makeLocalSyncRouter(pglite),
 		Layer.fresh(NotFoundRouter),
 	).pipe(
