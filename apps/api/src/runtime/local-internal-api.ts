@@ -7,6 +7,7 @@ import {
 	CurrentTenant,
 	EndpointAccess,
 	FleetConnectRequest,
+	FleetDisconnectResponse,
 	FleetIntegrationStatus,
 	GithubIntegrationStatus,
 	GithubStartConnectRequest,
@@ -33,6 +34,7 @@ import {
 	OAuthCompleteRequest,
 	OAuthCompleteResponse,
 	RailwayConnectRequest,
+	RailwayDisconnectResponse,
 	RailwayIntegrationStatus,
 	requires,
 	SearchConsoleAvailableSitesResponse,
@@ -69,6 +71,8 @@ import {
 	type SearchConsoleStatus,
 } from "@maple/backend-integrations/SearchConsoleService"
 import { SearchConsoleImportService } from "@maple/backend-integrations/SearchConsoleImportService"
+import { RailwayMetricsService } from "@maple/backend-integrations/RailwayMetricsService"
+import { FleetConnectionService } from "@maple/backend-security/device-security/FleetConnectionService"
 import { Env } from "@maple/backend-platform/Env"
 import * as Policy from "@maple/domain/policy"
 import { HttpServerRequest } from "effect/http"
@@ -113,11 +117,13 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 	.add(
 		HttpApiEndpoint.get("railwayStatus", "/railway/status", {
 			success: RailwayIntegrationStatus,
+			error: IntegrationsPersistenceError,
 		}),
 	)
 	.add(
 		HttpApiEndpoint.get("fleetStatus", "/fleet/status", {
 			success: FleetIntegrationStatus,
+			error: IntegrationsPersistenceError,
 		}),
 	)
 	.add(
@@ -233,14 +239,37 @@ const LocalIntegrationsApiGroup = HttpApiGroup.make("integrations")
 		HttpApiEndpoint.put("railwayConnect", "/railway", {
 			payload: RailwayConnectRequest,
 			success: RailwayIntegrationStatus,
-			error: [IntegrationsValidationError],
+			error: [
+				IntegrationsForbiddenError,
+				IntegrationsValidationError,
+				IntegrationsUpstreamError,
+				IntegrationsPersistenceError,
+			],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("railwaySync", "/railway/sync", {
+			success: RailwayIntegrationStatus,
+			error: [IntegrationsForbiddenError, IntegrationsPersistenceError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("railwayDisconnect", "/railway", {
+			success: RailwayDisconnectResponse,
+			error: [IntegrationsForbiddenError, IntegrationsPersistenceError],
 		}),
 	)
 	.add(
 		HttpApiEndpoint.put("fleetConnect", "/fleet", {
 			payload: FleetConnectRequest,
 			success: FleetIntegrationStatus,
-			error: [IntegrationsValidationError],
+			error: [IntegrationsForbiddenError, IntegrationsValidationError, IntegrationsPersistenceError],
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("fleetDisconnect", "/fleet", {
+			success: FleetDisconnectResponse,
+			error: [IntegrationsForbiddenError, IntegrationsPersistenceError],
 		}),
 	)
 	.add(
@@ -350,6 +379,8 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 		const google = yield* GoogleOAuthService
 		const searchConsole = yield* SearchConsoleService
 		const searchConsoleImport = yield* SearchConsoleImportService
+		const railway = yield* RailwayMetricsService
+		const fleet = yield* FleetConnectionService
 		const env = yield* Env
 		const { runQuery } = makeDashboardReads({ warehouse, queryEngine })
 		const linearStatus = Effect.fn("HttpLocalIntegrations.linearStatus")(function* () {
@@ -428,7 +459,10 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 						surfaces,
 						integrations: {
 							cloudflare: false,
-							railway: false,
+							railway: yield* railway.getStatus(tenant.orgId).pipe(
+								Effect.map((status) => status.connected),
+								Effect.orElseSucceed(() => false),
+							),
 							vercel: false,
 							planetscale: false,
 							gcp: false,
@@ -529,36 +563,16 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 				),
 			)
 			.handle("railwayStatus", () =>
-				Effect.succeed(
-					new RailwayIntegrationStatus({
-						connected: false,
-						workspaceNames: null,
-						connectedByUserId: null,
-						connectedAt: null,
-						authFailed: false,
-						lastSyncedAt: null,
-						lastError: null,
-						environments: [],
-					}),
-				),
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					return yield* railway.getStatus(tenant.orgId)
+				}),
 			)
 			.handle("fleetStatus", () =>
-				Effect.succeed(
-					new FleetIntegrationStatus({
-						connected: false,
-						baseUrl: null,
-						organizationName: null,
-						apiUserName: null,
-						apiUserRole: null,
-						serverVersion: null,
-						licenseTier: null,
-						connectedByUserId: null,
-						connectedAt: null,
-						authFailed: false,
-						lastSyncedAt: null,
-						lastError: null,
-					}),
-				),
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					return yield* fleet.getStatus(tenant.orgId)
+				}),
 			)
 			.handle("supabaseStatus", () =>
 				Effect.succeed(
@@ -728,8 +742,43 @@ export const HttpLocalIntegrationsLive = HttpApiBuilder.group(QueryApi, "integra
 				}),
 			)
 			.handle("cloudflareStart", () => Effect.fail(integrationUnavailable("Cloudflare")))
-			.handle("railwayConnect", () => Effect.fail(integrationUnavailable("Railway")))
-			.handle("fleetConnect", () => Effect.fail(integrationUnavailable("Fleet")))
+			.handle("railwayConnect", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return yield* railway.connect(tenant.orgId, tenant.userId, payload.token)
+				}),
+			)
+			.handle("railwaySync", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return yield* railway.sync(tenant.orgId)
+				}),
+			)
+			.handle("railwayDisconnect", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return new RailwayDisconnectResponse(yield* railway.disconnect(tenant.orgId))
+				}),
+			)
+			.handle("fleetConnect", ({ payload }) =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return yield* fleet.connect(tenant.orgId, tenant.userId, payload)
+				}),
+			)
+			.handle("fleetDisconnect", () =>
+				Effect.gen(function* () {
+					const tenant = yield* CurrentTenant.Context
+					yield* requireIntegrationManager(tenant.permissions)
+					return new FleetDisconnectResponse({
+						disconnected: yield* fleet.disconnect(tenant.orgId),
+					})
+				}),
+			)
 			.handle("supabaseConnect", () => Effect.fail(integrationUnconfigured("Supabase")))
 			.handle("vercelDiscover", () => Effect.fail(integrationUnavailable("Vercel")))
 			.handle("vercelConnect", () => Effect.fail(integrationUnavailable("Vercel")))

@@ -78,6 +78,8 @@ import { LinearOAuthService } from "@maple/backend-integrations/oauth/LinearOAut
 import { GoogleOAuthService } from "@maple/backend-integrations/oauth/GoogleOAuthService"
 import { SearchConsoleService } from "@maple/backend-integrations/SearchConsoleService"
 import { SearchConsoleImportService } from "@maple/backend-integrations/SearchConsoleImportService"
+import { RailwayMetricsService } from "@maple/backend-integrations/RailwayMetricsService"
+import { FleetConnectionService } from "@maple/backend-security/device-security/FleetConnectionService"
 import { SignalPresenceService } from "@maple/backend-core/org/SignalPresenceService"
 import { TelemetryReadService } from "@maple/backend-core/warehouse/TelemetryReadService"
 import { UsersReadService } from "@maple/backend-observability/users/UsersReadService"
@@ -610,6 +612,25 @@ export const makeLocalApiComposition = async (
 		LocalOrganizationServiceLive,
 		promqlLive,
 	)
+	const tokenIntegrationProvidersLive = Layer.mergeAll(
+		RailwayMetricsService.layer,
+		FleetConnectionService.layer,
+	).pipe(Layer.provide(integrationDependencyLive))
+	const railwaySchedulerLive = Layer.effectDiscard(
+		Effect.gen(function* () {
+			const railway = yield* RailwayMetricsService
+			const tick = railway.pollAllOrgs.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning("local Railway metrics poll failed").pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+			)
+			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+		}),
+	).pipe(Layer.provide(tokenIntegrationProvidersLive))
 	const searchConsoleSchedulerLive = Layer.effectDiscard(
 		Effect.gen(function* () {
 			const importer = yield* SearchConsoleImportService
@@ -694,12 +715,14 @@ export const makeLocalApiComposition = async (
 		ReplayBlobStore.layer,
 		alertSchedulerLive,
 		searchConsoleSchedulerLive,
+		railwaySchedulerLive,
 		AwsConnectionService.layer,
 		AwsIngestService.layer,
 		ChatWorkspaceService.layer,
 		ExternalDataSourceServiceLive,
 		GcpConnectorService.layer,
 		searchConsoleProvidersLive,
+		tokenIntegrationProvidersLive,
 		PlanetScaleOAuthService.layer,
 		PlanetScaleConnectionService.layer,
 		PlanetScaleService.layer,
