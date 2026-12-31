@@ -99,6 +99,7 @@ import { CiTraceSinkLive } from "@maple/backend-vcs/ci-traces/CiTraceService"
 import { DependencyScanSinkLive } from "@maple/backend-security/dependency-scan/DependencyScanner"
 import { RepoScanSinkFromSandbox } from "@maple/backend-security/repo-scan/live"
 import { PrReviewService } from "@maple/backend-pr-review/PrReviewService"
+import { PrReviewTelemetryService } from "@maple/backend-pr-review/telemetry/PrReviewTelemetryService"
 import { FindingEmbedder } from "@maple/backend-pr-review/FindingEmbedder"
 import { prReviewPullRequestHandler } from "@maple/backend-pr-review/pull-request-review-handler"
 import {
@@ -527,7 +528,12 @@ export const makeLocalApiComposition = async (
 		IssueFixVerificationService.make,
 	).pipe(Layer.provide(Layer.mergeAll(errorActorsLive, errorWorkflowLive, pullRequestLookupLive)))
 	const auditEventSinkLive = AuditTrailEventSinkLive.pipe(Layer.provide(auditTrailLive))
-	const prReviewLive = PrReviewService.layer.pipe(
+	const prReviewTelemetryLive = Layer.effect(PrReviewTelemetryService, PrReviewTelemetryService.make).pipe(
+		Layer.provide(Layer.mergeAll(databaseLayer, warehouseLive)),
+	)
+	const prReviewLive = Layer.effect(PrReviewService, PrReviewService.make).pipe(
+		Layer.provide(prReviewTelemetryLive),
+		Layer.provide(VcsRepository.layer),
 		Layer.provide(vcsServicesLive),
 		Layer.provide(vcsDependencyLive),
 		Layer.provide(FindingEmbedder.none),
@@ -817,14 +823,24 @@ export const makeLocalApiComposition = async (
 		LocalOrganizationServiceLive,
 		promqlLive,
 	)
+	const awsIngestLive = Layer.effect(AwsIngestService, AwsIngestService.make).pipe(
+		Layer.provide(Layer.mergeAll(databaseLayer, warehouseLive)),
+	)
 	const tokenIntegrationProvidersLive = Layer.mergeAll(
 		RailwayMetricsService.layer,
 		FleetConnectionService.layer,
 	).pipe(Layer.provide(integrationDependencyLive))
-	const cloudflareProvidersLive = Layer.mergeAll(
-		CloudflareOAuthService.layer,
-		CloudflareAnalyticsService.layer,
-	).pipe(Layer.provide(Layer.mergeAll(integrationDependencyLive, warehouseLive)))
+	const cloudflareOAuthLive = CloudflareOAuthService.layer.pipe(Layer.provide(integrationDependencyLive))
+	const cloudflareAnalyticsLive = Layer.effect(
+		CloudflareAnalyticsService,
+		CloudflareAnalyticsService.make,
+	).pipe(
+		Layer.provide(OrgIngestKeysService.layer),
+		Layer.provide(
+			Layer.mergeAll(integrationDependencyLive, warehouseLive, orgClickHouseLive, cloudflareOAuthLive),
+		),
+	)
+	const cloudflareProvidersLive = Layer.mergeAll(cloudflareOAuthLive, cloudflareAnalyticsLive)
 	const supabaseProvidersLive = Layer.mergeAll(
 		SupabaseOAuthService.layer,
 		SupabaseConnectionService.layer,
@@ -987,7 +1003,7 @@ export const makeLocalApiComposition = async (
 		vercelSchedulerLive,
 		supabaseSchedulerLive,
 		AwsConnectionService.layer,
-		AwsIngestService.layer,
+		awsIngestLive,
 		ChatWorkspaceService.layer,
 		ExternalDataSourceServiceLive,
 		GcpConnectorService.layer,
