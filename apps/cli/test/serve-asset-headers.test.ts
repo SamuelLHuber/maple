@@ -6,7 +6,7 @@ import { Array as Arr, String as Str } from "effect"
 // The local server hands out the dashboard shell; it must not be frameable or run injected script.
 const assets: AssetResolver = (path) =>
 	path === "index.html"
-		? { body: "<html></html>", contentType: "text/html" }
+		? { body: "<html><head></head><body></body></html>", contentType: "text/html" }
 		: path === "assets/app.js"
 			? { body: "export {}", contentType: "text/javascript" }
 			: undefined
@@ -38,5 +38,17 @@ describe("serveAsset", () => {
 	it("keeps each asset's own content type", () => {
 		strictEqual(serveAsset(assets, "/assets/app.js").headers.get("content-type"), "text/javascript")
 		strictEqual(serveAsset(assets, "/traces/abc").headers.get("content-type"), "text/html")
+	})
+
+	it("marks the embedded server without enabling loopback sign-in by default", async () => {
+		const response = serveAsset(assets, "/")
+		const html = await response.text()
+		strictEqual(Str.includes("__MAPLE_LOCAL_SERVER__=true")(html), true)
+		strictEqual(Str.includes("__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__=true")(html), false)
+	})
+
+	it("only includes loopback sign-in when the server asks for it", async () => {
+		const html = await serveAsset(assets, "/", { loopbackBootstrap: true }).text()
+		strictEqual(Str.includes("__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__=true")(html), true)
 	})
 })

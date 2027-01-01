@@ -283,6 +283,14 @@ const isEmbeddedApiPath = (pathname: string): boolean =>
 	Str.startsWith("/v2/")(pathname) ||
 	Str.startsWith("/s/")(pathname)
 
+/** Embedded routes whose security boundary is inside the route itself: signed
+ * webhooks, OAuth callbacks, public shares and public status pages. Every other
+ * embedded route first passes the outer remote-access gate as defense in depth. */
+const isPublicEmbeddedApiPath = (pathname: string): boolean =>
+	Str.startsWith("/api/integrations/")(pathname) ||
+	Str.startsWith("/v2/share")(pathname) ||
+	Str.startsWith("/s/")(pathname)
+
 /** Browser access policy: loopback pages may post OTLP for local dev apps;
  * everything else is same-origin or explicitly trusted. */
 export const isBrowserOriginAllowed = (
@@ -906,28 +914,44 @@ const uiSecurityHeaders = (pathname: string): Readonly<Record<string, string>> =
 	}
 }
 
+const LOCAL_SERVER_FLAG = "window.__MAPLE_LOCAL_SERVER__=true;"
 const LOCAL_BOOTSTRAP_FLAG = "window.__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__=true;"
 
-const withLoopbackBootstrap = (body: Uint8Array | string, contentType: string): Uint8Array | string => {
+const withLocalFlags = (
+	body: Uint8Array | string,
+	contentType: string,
+	loopbackBootstrap: boolean,
+): Uint8Array | string => {
 	if (contentType !== "text/html") return body
 	const html = typeof body === "string" ? body : new TextDecoder().decode(body)
-	return Str.replace("<head>", `<head><script>${LOCAL_BOOTSTRAP_FLAG}</script>`)(html)
+	const flags = `${LOCAL_SERVER_FLAG}${loopbackBootstrap ? LOCAL_BOOTSTRAP_FLAG : ""}`
+	return Str.replace("<head>", `<head><script>${flags}</script>`)(html)
 }
 
-const uiResponse = (body: Uint8Array | string, contentType: string, pathname = "/"): Response => {
-	const bootstrapped = withLoopbackBootstrap(body, contentType)
-	return new Response(typeof bootstrapped === "string" ? bootstrapped : bytesAsBody(bootstrapped), {
+const uiResponse = (
+	body: Uint8Array | string,
+	contentType: string,
+	pathname = "/",
+	loopbackBootstrap = false,
+): Response => {
+	const withFlags = withLocalFlags(body, contentType, loopbackBootstrap)
+	return new Response(typeof withFlags === "string" ? withFlags : bytesAsBody(withFlags), {
 		headers: { ...uiSecurityHeaders(pathname), "content-type": contentType },
 	})
 }
 
-export function serveAsset(assets: AssetResolver, pathname: string): Response {
+export function serveAsset(
+	assets: AssetResolver,
+	pathname: string,
+	options?: { readonly loopbackBootstrap?: boolean },
+): Response {
+	const bootstrap = options?.loopbackBootstrap ?? false
 	const path = pathname === "/" ? "index.html" : Str.replace(/^\//, "")(pathname)
 	const hit = assets(path)
-	if (hit) return uiResponse(hit.body, hit.contentType, pathname)
+	if (hit) return uiResponse(hit.body, hit.contentType, pathname, bootstrap)
 	// Unknown path → serve the SPA shell so the client router can take over.
 	const shell = assets("index.html")
-	if (shell) return uiResponse(shell.body, "text/html", pathname)
+	if (shell) return uiResponse(shell.body, "text/html", pathname, bootstrap)
 	return text("UI not built", 404)
 }
 
@@ -1998,23 +2022,28 @@ const makeFetch =
 				}),
 			})
 		const embeddedApi = context.embeddedApiRef.current
-		// Provider callbacks, webhooks and public status pages cannot carry the remote-access
-		// session; private embedded routes still enforce self-hosted auth inside the API.
-		if (isEmbeddedApiPath(url.pathname)) {
+		const embeddedPath = isEmbeddedApiPath(url.pathname)
+		// Provider callbacks, webhooks, public shares and public status pages have
+		// their own signatures/tokens. Private embedded routes still enforce
+		// self-hosted auth inside the API; the outer gate is defense in depth.
+		if (!embeddedPath || !isPublicEmbeddedApiPath(url.pathname)) {
+			const denied = accessDenied(
+				context.auth,
+				{ maintenanceToken, consumerToken },
+				req,
+				url,
+				DateTime.nowUnsafe().epochMilliseconds,
+				attempts,
+				{ redirectPageLoads: !embeddedPath },
+			)
+			if (denied !== null) {
+				if (denied.status === 401 || denied.status === 429) context.countRejection(route)
+				return respond(denied)
+			}
+		}
+		if (embeddedPath) {
 			if (embeddedApi !== undefined) return respond(await embeddedApi.handle(req))
 			if (options.embeddedApi !== undefined) return respond(text("embedded Maple API is starting", 503))
-		}
-		const denied = accessDenied(
-			context.auth,
-			{ maintenanceToken, consumerToken },
-			req,
-			url,
-			DateTime.nowUnsafe().epochMilliseconds,
-			attempts,
-		)
-		if (denied !== null) {
-			if (denied.status === 401 || denied.status === 429) context.countRejection(route)
-			return respond(denied)
 		}
 		if (url.pathname === "/health")
 			return respond(
@@ -2126,7 +2155,13 @@ const makeFetch =
 		}
 		if (req.method === "GET" && Str.startsWith("/local/eventing/")(url.pathname))
 			return respond(await runSpan(handleEventingRead(maintenanceToken, req, url)))
-		if (req.method === "GET" && options.assets) return respond(serveAsset(options.assets, url.pathname))
+		if (req.method === "GET" && options.assets)
+			return respond(
+				serveAsset(options.assets, url.pathname, {
+					loopbackBootstrap:
+						context.auth.accessToken === undefined && isLoopbackHostname(url.hostname),
+				}),
+			)
 		return respond(text("not found", 404))
 	}
 

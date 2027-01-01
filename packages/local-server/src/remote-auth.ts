@@ -176,6 +176,7 @@ export const accessDenied = (
 	url: URL,
 	nowMs: number,
 	attempts: CredentialAttempts,
+	options?: { readonly redirectPageLoads?: boolean },
 ): Response | null => {
 	if (url.pathname === "/health") return null
 	if (INGEST_KEY_PATHS.has(url.pathname))
@@ -204,7 +205,11 @@ export const accessDenied = (
 		attempts.throttle.recordFailure(attempts.client, nowMs)
 	}
 	// A page load goes to the sign-in page; API calls get a 401 their client can act on.
-	if (req.method === "GET" && !Str.startsWith("/local/")(url.pathname))
+	if (
+		req.method === "GET" &&
+		!Str.startsWith("/local/")(url.pathname) &&
+		options?.redirectPageLoads !== false
+	)
 		return new Response(null, { status: 303, headers: { location: LOGIN_PATH } })
 	return unauthorized(SIGN_IN_REQUIRED)
 }
