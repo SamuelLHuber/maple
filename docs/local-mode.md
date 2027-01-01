@@ -121,9 +121,10 @@ Vercel, Fleet, AWS, and GCP use their production token/connection flows rather
 than these OAuth client variables. Once connected, local in-process pollers and
 webhook consumers use the same service code as the hosted deployment; providers
 still need network access to Maple for webhooks. The queue lanes behind those
-consumers are memory-backed rather than durable Cloudflare Queues, so a message
-not yet consumed does not survive process shutdown; use provider redelivery or
-the normal resynchronization path to recover it.
+consumers are durable PGlite-backed at-least-once lanes rather than Cloudflare
+Queues. Messages are leased while processed, redelivered after an interrupted
+process, delayed for retries in the same control-plane database, and deleted only
+after acknowledgement.
 
 Query commands accept `--format table` for an aligned table instead of JSON, and
 `--debug` to print the compiled SQL and per-query timing to stderr (stdout stays

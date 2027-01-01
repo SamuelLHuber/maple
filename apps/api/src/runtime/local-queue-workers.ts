@@ -1,17 +1,22 @@
 import { Cause, Effect, Layer, Option } from "effect"
 import { VcsSyncService } from "@maple/backend-vcs/VcsSyncService"
 import { processPlanetScaleWebhookBatch } from "../planetscale-webhook-runtime"
-import { LocalQueueLanes, localQueueRetryDelaySeconds, retryLocalMessage } from "./local-queues"
+import {
+	ackLocalMessage,
+	localQueueRetryDelaySeconds,
+	retryLocalMessage,
+	takeLocalMessage,
+} from "./local-queues"
 
 export const LocalVcsQueueWorkersLive = Layer.effectDiscard(
 	Effect.gen(function* () {
-		const lanes = yield* LocalQueueLanes
 		const sync = yield* VcsSyncService
 		const processLane = (laneName: string) =>
 			Effect.forever(
 				Effect.gen(function* () {
-					const message = yield* lanes.take(laneName)
+					const message = yield* takeLocalMessage(laneName)
 					yield* sync.processMessage(message.body).pipe(
+						Effect.tap(() => ackLocalMessage(laneName, message)),
 						Effect.tap(() =>
 							Effect.logInfo("local VCS queue message processed").pipe(
 								Effect.annotateLogs({ lane: laneName, attempts: message.attempts }),
@@ -26,7 +31,10 @@ export const LocalVcsQueueWorkersLive = Layer.effectDiscard(
 										? failure.retryAfterSeconds
 										: localQueueRetryDelaySeconds(message.attempts)
 								const retried = yield* retryLocalMessage(laneName, message, delaySeconds, 3)
-								if (!retried) yield* sync.recordExhaustedFailure(message.body)
+								if (!retried) {
+									yield* sync.recordExhaustedFailure(message.body)
+									yield* ackLocalMessage(laneName, message)
+								}
 								yield* Effect.logWarning("local VCS queue message failed").pipe(
 									Effect.annotateLogs({
 										lane: laneName,
@@ -46,51 +54,53 @@ export const LocalVcsQueueWorkersLive = Layer.effectDiscard(
 	}),
 )
 
-export const LocalPlanetScaleWebhookWorkerLive = Layer.effectDiscard(
+const planetScaleWebhookWorker = Effect.forever(
 	Effect.gen(function* () {
-		const lanes = yield* LocalQueueLanes
-		yield* Effect.forkScoped(
-			Effect.forever(
-				Effect.gen(function* () {
-					const message = yield* lanes.take("planetscale-webhooks")
-					let retry = false
-					const delivery = {
-						body: message.body,
-						attempts: message.attempts,
-						ack: () => {
-							retry = false
-						},
-						retry: () => {
-							retry = true
-						},
-					}
-					yield* processPlanetScaleWebhookBatch({
-						messages: [delivery],
-					}).pipe(
-						Effect.catchCause((cause) =>
-							Cause.hasInterruptsOnly(cause)
-								? Effect.interrupt
-								: Effect.logWarning("local PlanetScale webhook processing failed").pipe(
-										Effect.annotateLogs({ error: Cause.pretty(cause) }),
-										Effect.andThen(
-											Effect.sync(() => {
-												retry = true
-											}),
-										),
-									),
+		const message = yield* takeLocalMessage("planetscale-webhooks")
+		let retry = false
+		const delivery = {
+			body: message.body,
+			attempts: message.attempts,
+			ack: () => {
+				retry = false
+			},
+			retry: () => {
+				retry = true
+			},
+		}
+		yield* processPlanetScaleWebhookBatch({
+			messages: [delivery],
+		}).pipe(
+			Effect.catchCause((cause) =>
+				Cause.hasInterruptsOnly(cause)
+					? Effect.interrupt
+					: Effect.logWarning("local PlanetScale webhook processing failed").pipe(
+							Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							Effect.andThen(
+								Effect.sync(() => {
+									retry = true
+								}),
+							),
 						),
-					)
-					if (retry) {
-						const retried = yield* retryLocalMessage(
-							"planetscale-webhooks",
-							message,
-							localQueueRetryDelaySeconds(message.attempts),
-							3,
-						)
-						if (!retried) yield* Effect.logWarning("local PlanetScale webhook retries exhausted")
-					}
-				}),
 			),
 		)
+		if (retry) {
+			const retried = yield* retryLocalMessage(
+				"planetscale-webhooks",
+				message,
+				localQueueRetryDelaySeconds(message.attempts),
+				3,
+			)
+			if (!retried) {
+				yield* Effect.logWarning("local PlanetScale webhook retries exhausted")
+				yield* ackLocalMessage("planetscale-webhooks", message)
+			}
+		} else {
+			yield* ackLocalMessage("planetscale-webhooks", message)
+		}
 	}),
+)
+
+export const LocalPlanetScaleWebhookWorkerLive = Layer.effectDiscard(
+	Effect.forkScoped(planetScaleWebhookWorker),
 )

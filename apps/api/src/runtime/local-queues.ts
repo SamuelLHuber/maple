@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { Context, Duration, Effect, Layer, Number as Num, Queue } from "effect"
+import type { PGlite } from "@electric-sql/pglite"
+import { Context, Duration, Effect, Layer, Number as Num, Predicate, Queue, Schedule, Schema } from "effect"
 import {
 	PlanetScaleWebhookQueueProducer,
+	QueueSendError,
 	RepoScanQueueProducer,
 	VcsBackfillQueueProducer,
 	VcsCiQueueProducer,
@@ -9,80 +11,238 @@ import {
 	type QueueProducer,
 } from "@maple/backend-platform/bindings"
 
+export class LocalQueueError extends Schema.TaggedError<LocalQueueError>()(
+	"@maple/api/runtime/LocalQueueError",
+	{
+		operation: Schema.String,
+		lane: Schema.String,
+		message: Schema.String,
+		cause: Schema.Defect(),
+	},
+) {}
+
 export interface LocalQueueMessage {
 	readonly id: string
-	readonly body: unknown
+	readonly body: Schema.Json
 	readonly attempts: number
 }
 
 export interface LocalQueueLanesApi {
-	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- queue bodies are opaque by the production port contract.
-	readonly enqueue: (name: string, body: unknown, delaySeconds?: number) => Effect.Effect<void>
-	readonly requeue: (name: string, message: LocalQueueMessage, delaySeconds: number) => Effect.Effect<void>
-	readonly take: (name: string) => Effect.Effect<LocalQueueMessage>
+	readonly enqueue: (
+		name: string,
+		body: Schema.Json,
+		delaySeconds?: number,
+	) => Effect.Effect<void, LocalQueueError>
+	readonly requeue: (
+		name: string,
+		message: LocalQueueMessage,
+		delaySeconds: number,
+	) => Effect.Effect<void, LocalQueueError>
+	readonly take: (name: string) => Effect.Effect<LocalQueueMessage, LocalQueueError>
+	readonly ack: (name: string, message: LocalQueueMessage) => Effect.Effect<void, LocalQueueError>
 }
 
-/** In-process queue lanes behind the production `QueueProducer` ports. */
+/** Durable in-process queue lanes behind the production `QueueProducer` ports. */
 export class LocalQueueLanes extends Context.Service<LocalQueueLanes, LocalQueueLanesApi>()(
 	"@maple/api/runtime/LocalQueueLanes",
 ) {}
 
-export const LocalQueueLanesLive = Layer.effect(
-	LocalQueueLanes,
-	Effect.gen(function* () {
-		const lanes = new Map<string, Queue.Queue<LocalQueueMessage>>()
-		const lane = (name: string) =>
-			Effect.gen(function* () {
-				const existing = lanes.get(name)
-				if (existing !== undefined) return existing
-				const created = yield* Queue.unbounded<LocalQueueMessage>()
-				lanes.set(name, created)
-				return created
-			})
-		const offer = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
-			Effect.gen(function* () {
-				const queue = yield* lane(name)
-				const write = Queue.offer(queue, message).pipe(Effect.asVoid)
-				if (delaySeconds <= 0) return yield* write
-				return yield* Effect.forkDetach(
-					write.pipe(Effect.delay(Duration.seconds(delaySeconds))),
-				).pipe(Effect.asVoid)
-			})
-		const enqueue = (name: string, body: unknown, delaySeconds = 0) =>
-			offer(name, { id: randomUUID(), body, attempts: 1 }, delaySeconds)
-		const requeue = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
-			offer(
-				name,
-				{
-					...message,
-					id: randomUUID(),
-					attempts: Num.increment(message.attempts),
-				},
-				delaySeconds,
-			)
-		const take = (name: string) => Effect.flatMap(lane(name), (queue) => Queue.take(queue))
-		return { enqueue, requeue, take }
-	}),
-)
+const QUEUE_TABLE = "maple_local_queue_messages"
+const POLL_INTERVAL = Duration.millis(250)
+const STORE_RETRY = Schedule.spaced(Duration.seconds(1))
+const JsonString = Schema.fromJsonString(Schema.Json)
+const encodeJson = Schema.encodeEffect(JsonString)
+const decodeJson = Schema.decodeUnknownEffect(JsonString)
+
+interface StoredMessageRow {
+	readonly id: string
+	readonly body: string
+	readonly attempts: number
+}
+
+const prepareFailure = (cause: unknown) =>
+	new LocalQueueError({
+		operation: "initialize",
+		lane: "*",
+		message: "local queue store initialization failed",
+		cause,
+	})
+
+/** Create the durable queue store and release leases left by an interrupted process.
+ * The composition root calls this once at boot; constructing a consumer layer again must
+ * not release leases owned by active workers. */
+export const prepareLocalQueueStore = (pglite: PGlite) =>
+	Effect.tryPromise({
+		try: () =>
+			pglite.exec(`
+CREATE TABLE IF NOT EXISTS ${QUEUE_TABLE} (
+	lane text NOT NULL,
+	id text NOT NULL,
+	body text NOT NULL,
+	attempts integer NOT NULL,
+	available_at timestamptz NOT NULL,
+	leased_at timestamptz,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (lane, id)
+);
+CREATE INDEX IF NOT EXISTS maple_local_queue_messages_available
+	ON ${QUEUE_TABLE} (lane, available_at, created_at)
+	WHERE leased_at IS NULL;
+UPDATE ${QUEUE_TABLE} SET leased_at = NULL;
+`),
+		catch: prepareFailure,
+	}).pipe(Effect.asVoid)
+
+/** PGlite-backed at-least-once lanes. A row is leased while in flight and deleted only
+ * after successful processing; `prepareLocalQueueStore` re-leases interrupted work at boot. */
+export const makeLocalQueueLanesLive = (pglite: PGlite) =>
+	Layer.effect(
+		LocalQueueLanes,
+		Effect.gen(function* () {
+			const failure = (operation: string, lane: string) => (cause: unknown) =>
+				new LocalQueueError({
+					operation,
+					lane,
+					message: `local queue ${operation} failed for lane ${lane}`,
+					cause,
+				})
+			const query = <T>(
+				operation: string,
+				lane: string,
+				sql: string,
+				params?: ReadonlyArray<unknown>,
+			) =>
+				Effect.tryPromise({
+					try: async () => (await pglite.query<T>(sql, params as Array<unknown> | undefined)).rows,
+					catch: failure(operation, lane),
+				})
+			const notifiers = new Map<string, Queue.Queue<void>>()
+			const notifier = (name: string) =>
+				Effect.gen(function* () {
+					const existing = notifiers.get(name)
+					if (existing !== undefined) return existing
+					const created = yield* Queue.unbounded<void>()
+					notifiers.set(name, created)
+					return created
+				})
+			const notify = (name: string) =>
+				Effect.flatMap(notifier(name), (queue) => Queue.offer(queue, undefined)).pipe(Effect.asVoid)
+
+			const insert = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
+				Effect.gen(function* () {
+					const body = yield* encodeJson(message.body).pipe(
+						Effect.mapError(failure("serialize", name)),
+					)
+					yield* query(
+						"write",
+						name,
+						`INSERT INTO ${QUEUE_TABLE} (lane, id, body, attempts, available_at)
+						 VALUES ($1, $2, $3, $4, now() + (greatest(0, $5::double precision) * interval '1 second'))
+						 ON CONFLICT (lane, id) DO UPDATE SET
+						  body = EXCLUDED.body,
+						  attempts = EXCLUDED.attempts,
+						  available_at = EXCLUDED.available_at,
+						  leased_at = NULL`,
+						[name, message.id, body, message.attempts, delaySeconds],
+					)
+					yield* notify(name)
+				})
+
+			const claim = (name: string) =>
+				Effect.gen(function* () {
+					const rows = yield* query<StoredMessageRow>(
+						"claim",
+						name,
+						`UPDATE ${QUEUE_TABLE} SET leased_at = now()
+						 WHERE lane = $1 AND id = (
+						  SELECT id FROM ${QUEUE_TABLE}
+						  WHERE lane = $1 AND leased_at IS NULL AND available_at <= now()
+						  ORDER BY available_at, created_at, id
+						  LIMIT 1
+						  FOR UPDATE SKIP LOCKED
+						 )
+						 RETURNING id, body, attempts`,
+						[name],
+					)
+					const row = rows[0]
+					if (row === undefined) return undefined
+					return {
+						id: row.id,
+						body: yield* decodeJson(row.body).pipe(Effect.mapError(failure("parse", name))),
+						attempts: row.attempts,
+					} satisfies LocalQueueMessage
+				})
+
+			const enqueue = (name: string, body: Schema.Json, delaySeconds = 0) =>
+				insert(name, { id: randomUUID(), body, attempts: 1 }, delaySeconds)
+			const requeue = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
+				insert(
+					name,
+					{
+						...message,
+						attempts: Num.increment(message.attempts),
+					},
+					delaySeconds,
+				)
+			const take = (name: string): Effect.Effect<LocalQueueMessage, LocalQueueError> =>
+				Effect.gen(function* () {
+					const wakeups = yield* notifier(name)
+					const poll: Effect.Effect<LocalQueueMessage, LocalQueueError> = Effect.suspend(() =>
+						claim(name).pipe(
+							Effect.filterOrElse(Predicate.isNotUndefined, () =>
+								Effect.race(Queue.take(wakeups), Effect.sleep(POLL_INTERVAL)).pipe(
+									Effect.andThen(poll),
+								),
+							),
+						),
+					)
+					return yield* poll
+				})
+			const ack = (name: string, message: LocalQueueMessage) =>
+				query("ack", name, `DELETE FROM ${QUEUE_TABLE} WHERE lane = $1 AND id = $2`, [
+					name,
+					message.id,
+				]).pipe(Effect.asVoid)
+			return { enqueue, requeue, take, ack }
+		}),
+	)
 
 const makeProducer = (laneName: string): Effect.Effect<QueueProducer, never, LocalQueueLanes> =>
 	Effect.gen(function* () {
 		const lanes = yield* LocalQueueLanes
 		const enqueueOne = (message: { readonly body: unknown; readonly delaySeconds?: number }) =>
-			lanes.enqueue(laneName, message.body, message.delaySeconds)
+			Schema.decodeUnknownEffect(Schema.Json)(message.body).pipe(
+				Effect.flatMap((body) => lanes.enqueue(laneName, body, message.delaySeconds)),
+				Effect.mapError((error) => new QueueSendError({ message: error.message, cause: error })),
+			)
 		return {
 			sendBatch: (messages) => Effect.forEach(messages, enqueueOne, { discard: true }),
 		}
 	})
 
-/** Local producer bindings for every queue port the embedded composition can write to. */
+/** Local producer bindings for every queue port the embedded composition can write to.
+ * The composition provides one shared `LocalQueueLanes` layer to producers and consumers. */
 export const LocalQueueProducersLive = Layer.mergeAll(
 	Layer.effect(VcsSyncQueueProducer, makeProducer("vcs-sync")),
 	Layer.effect(VcsBackfillQueueProducer, makeProducer("vcs-backfill")),
 	Layer.effect(VcsCiQueueProducer, makeProducer("vcs-ci")),
 	Layer.effect(RepoScanQueueProducer, makeProducer("repo-scan")),
 	Layer.effect(PlanetScaleWebhookQueueProducer, makeProducer("planetscale-webhooks")),
-).pipe(Layer.provideMerge(LocalQueueLanesLive))
+)
+
+const retryStoreOperation = <A>(
+	operation: string,
+	laneName: string,
+	effect: Effect.Effect<A, LocalQueueError>,
+) =>
+	effect.pipe(
+		Effect.tapError((error) =>
+			Effect.logWarning("local queue store operation failed; retrying").pipe(
+				Effect.annotateLogs({ operation, lane: laneName, error: error.message }),
+			),
+		),
+		Effect.retry(STORE_RETRY),
+	)
 
 export const retryLocalMessage = (
 	laneName: string,
@@ -93,8 +253,20 @@ export const retryLocalMessage = (
 	Effect.gen(function* () {
 		if (message.attempts > maxRetries) return false
 		const lanes = yield* LocalQueueLanes
-		yield* lanes.requeue(laneName, message, delaySeconds)
+		yield* retryStoreOperation("requeue", laneName, lanes.requeue(laneName, message, delaySeconds))
 		return true
+	})
+
+export const ackLocalMessage = (laneName: string, message: LocalQueueMessage) =>
+	Effect.gen(function* () {
+		const lanes = yield* LocalQueueLanes
+		yield* retryStoreOperation("ack", laneName, lanes.ack(laneName, message))
+	})
+
+export const takeLocalMessage = (laneName: string) =>
+	Effect.gen(function* () {
+		const lanes = yield* LocalQueueLanes
+		return yield* retryStoreOperation("take", laneName, lanes.take(laneName))
 	})
 
 const LOCAL_QUEUE_RETRY_DELAYS = [0, 1, 2, 4, 8, 16, 32, 60] as const

@@ -110,7 +110,7 @@ import { AiWorkerFetcher, SandboxFetcher, SecurityAuditWorkerFetcher } from "@ma
 import { AuditTrailEventSinkLive, AuditTrailService } from "@maple/backend-core/audit-trail/AuditTrailService"
 import { fixVerificationPullRequestHandler } from "@maple/backend-errors/pull-request-sink-live"
 import { PullRequestLookupLive } from "@maple/backend-errors/pull-request-lookup-live"
-import { LocalQueueProducersLive } from "./local-queues"
+import { LocalQueueProducersLive, makeLocalQueueLanesLive, prepareLocalQueueStore } from "./local-queues"
 import { LocalPlanetScaleWebhookWorkerLive, LocalVcsQueueWorkersLive } from "./local-queue-workers"
 import { FleetConnectionService } from "@maple/backend-security/device-security/FleetConnectionService"
 import { SignalPresenceService } from "@maple/backend-core/org/SignalPresenceService"
@@ -346,11 +346,13 @@ export const makeLocalApiComposition = async (
 	})
 	await runMigrations(pglite)
 	await Effect.runPromise(installLocalSyncCapture(pglite))
+	await Effect.runPromise(prepareLocalQueueStore(pglite))
 	const databaseLayer = Layer.effect(
 		Database,
 		// oxlint-disable-next-line maple/no-effect-or-die -- opening the just-created embedded control plane is a boot-time invariant
 		Effect.orDie(makeDatabaseFromInstance(pglite)),
 	)
+	const localQueueLive = LocalQueueProducersLive.pipe(Layer.provideMerge(makeLocalQueueLanesLive(pglite)))
 
 	const localStatusPages = makeLocalStatusPages(options.dataDir)
 	const edgeCacheLive = EdgeCacheService.layer.pipe(Layer.provide(MemoryCacheBackendLive))
@@ -407,11 +409,7 @@ export const makeLocalApiComposition = async (
 		databaseLayer,
 		optionalIntegrationSecretsLive,
 	)
-	const vcsDependencyLive = Layer.mergeAll(
-		integrationDependencyLive,
-		warehouseLive,
-		LocalQueueProducersLive,
-	)
+	const vcsDependencyLive = Layer.mergeAll(integrationDependencyLive, warehouseLive, localQueueLive)
 	const vcsServicesLive = VcsServicesLive.pipe(Layer.provide(vcsDependencyLive))
 	const pullRequestLookupLive = PullRequestLookupLive.pipe(Layer.provide(vcsDependencyLive))
 	const deliveryProvidersLive = Layer.mergeAll(
@@ -915,7 +913,7 @@ export const makeLocalApiComposition = async (
 		Layer.provideMerge(
 			Layer.mergeAll(
 				localFeaturePortsLive,
-				LocalQueueProducersLive,
+				localQueueLive,
 				platformLive,
 				databaseLayer,
 				OrganizationFeatureFlagsService.allEnabled,
