@@ -3,6 +3,7 @@ import type { PGlite } from "@electric-sql/pglite"
 import {
 	lookupSubscription,
 	ScopeValue,
+	SUBSCRIPTION_NAMES,
 	SubscriptionNameSchema,
 	subscriptionPermissions,
 	subscriptionScopeColumn,
@@ -186,16 +187,6 @@ FOR EACH ROW EXECUTE FUNCTION ${quoteIdent(fn)}();
 `
 }
 
-const CAPTURED_SUBSCRIPTIONS = Schema.decodeSync(Schema.Array(SubscriptionNameSchema))([
-	"dashboards",
-	"alert_rules",
-	"alert_rule_states",
-	"alert_incidents",
-	"api_keys",
-	"alert_destinations_v2",
-	"investigation_v2",
-])
-
 const tableColumns = async (pglite: PGlite, table: string): Promise<ReadonlyArray<string>> => {
 	const rows = asRows<{ column_name: string }>(
 		await pglite.query(
@@ -226,10 +217,12 @@ CREATE TABLE IF NOT EXISTS ${quoteIdent(LOCAL_SYNC_TABLE)} (
 CREATE INDEX IF NOT EXISTS maple_local_sync_events_table_org_seq
 	ON ${quoteIdent(LOCAL_SYNC_TABLE)} (table_name, org_id, seq);
 `)
-			for (const subscription of CAPTURED_SUBSCRIPTIONS) {
+			for (const subscription of SUBSCRIPTION_NAMES) {
 				const definition = lookupSubscription(subscription)
 				const keys = syncPrimaryKeys(definition.table)
-				const columns = await tableColumns(pglite, definition.table)
+				// Capture the shape projection, not the physical row: api key hashes and
+				// destination secrets must not be duplicated into the replication log.
+				const columns = definition.columns ?? (await tableColumns(pglite, definition.table))
 				await pglite.exec(captureFunctionSql(definition.table, keys, columns))
 			}
 		},

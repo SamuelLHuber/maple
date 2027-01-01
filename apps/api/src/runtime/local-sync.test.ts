@@ -23,16 +23,26 @@ it("keeps typed values in Electric's Postgres text wire format", () => {
 it("trigger keys match the snapshot key encoding", async () => {
 	const pg = new PGlite()
 	try {
-		for (const table of [
-			"dashboards",
-			"alert_rules",
-			"alert_incidents",
-			"api_keys",
-			"alert_destinations",
-			"investigations",
-		]) {
+		for (const table of ["dashboards", "alert_rules", "alert_incidents"]) {
 			await pg.exec(`CREATE TABLE ${table} (org_id text NOT NULL, id text NOT NULL)`)
 		}
+		await pg.exec(`CREATE TABLE api_keys (
+			org_id text NOT NULL, id text NOT NULL, name text, description text, key_prefix text,
+			revoked boolean, revoked_at timestamptz, last_used_at timestamptz, expires_at timestamptz,
+			scopes jsonb, kind text, created_at timestamptz, created_by text, created_by_email text,
+			secret_hash text
+		)`)
+		await pg.exec(`CREATE TABLE alert_destinations (
+			org_id text NOT NULL, id text NOT NULL, name text, type text, enabled boolean, config_json jsonb,
+			last_tested_at timestamptz, last_test_error text, disabled_at timestamptz, disabled_reason text,
+			created_at timestamptz, updated_at timestamptz, secret_webhook_url text
+		)`)
+		await pg.exec(`CREATE TABLE investigations (
+			org_id text NOT NULL, id text NOT NULL, status text, seeded_by text, subject_json jsonb,
+			snapshot_json jsonb, report_json jsonb, progress_json jsonb, severity text, confidence text,
+			model text, input_tokens integer, output_tokens integer, error text, created_by text,
+			created_at timestamptz, started_at timestamptz, diagnosed_at timestamptz, updated_at timestamptz
+		)`)
 		await pg.exec(
 			"CREATE TABLE alert_rule_states (org_id text NOT NULL, rule_id text NOT NULL, group_key text NOT NULL, flag boolean, amount integer, payload jsonb, tags text[], happened_at timestamptz)",
 		)
@@ -69,6 +79,16 @@ it("trigger keys match the snapshot key encoding", async () => {
 		expect(deletion.rows[0]?.row_json).toBeNull()
 		expect(deletion.rows[0]?.old_json.flag).toBe("false")
 		expect(deletion.rows[0]?.old_json.amount).toBe("7")
+
+		await pg.query(
+			`INSERT INTO api_keys (org_id, id, name, key_prefix, secret_hash)
+			 VALUES ('org', 'key', 'deploy', 'mk_deploy', 'secret-hash')`,
+		)
+		const apiKey = await pg.query<{ row_json: Record<string, unknown> }>(
+			"SELECT row_json FROM maple_local_sync_events WHERE table_name = 'api_keys'",
+		)
+		expect(apiKey.rows[0]?.row_json.key_prefix).toBe("mk_deploy")
+		expect("secret_hash" in (apiKey.rows[0]?.row_json ?? {})).toBe(false)
 	} finally {
 		await pg.close()
 	}
