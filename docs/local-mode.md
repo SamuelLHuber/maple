@@ -10,9 +10,10 @@ locally" bundle.
 Everything is single-tenant: every row is written under `org_id = "local"`, and
 every compiled query filters on it. Loopback use bootstraps the single root
 user automatically; non-loopback use is protected by the local access token
-below. Provider-backed features that need external cloud resources (email
-delivery, hosted integrations, Cloudflare/Alchemy operating-plane pieces) are
-local adapters or explicit residuals rather than hidden cloud dependencies.
+below. Provider integrations run their production OAuth, connection, polling,
+webhook, and read-model code in the local binary when the operator supplies real
+provider apps or credentials. Managed cloud control-plane pieces and external delivery
+systems remain explicit residuals rather than hidden cloud dependencies.
 
 ## Install
 
@@ -61,7 +62,7 @@ maple traces
 
 Local mode binds to `127.0.0.1` by default. To make the bundled dashboard and
 APIs reachable from another machine, set a bind host explicitly and use the
-same-origin offline UI:
+bundled same-origin UI:
 
 ```bash
 MAPLE_LOCAL_BIND_HOST=0.0.0.0 \
@@ -93,6 +94,33 @@ a trusted network. Open the advertised URL from another machine.
 `maple start` always serves the full dashboard bundled into the binary.
 `--offline` and `--hosted-ui` remain accepted as compatibility no-ops for older
 commands; the legacy hosted `apps/local-ui` dashboard is no longer used.
+
+### Provider integrations
+
+The embedded service graph uses the same integration implementations as the
+hosted product. OAuth-backed providers need an operator-registered provider
+application; token-backed providers need the provider token entered in the UI.
+Maple does not fabricate provider accounts or data.
+
+Set OAuth client configuration before `maple start` when using those providers:
+
+- Linear: `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`
+- Google Search Console: `GOOGLE_SEARCH_CONSOLE_CLIENT_ID`,
+  `GOOGLE_SEARCH_CONSOLE_CLIENT_SECRET`
+- Cloudflare: `CLOUDFLARE_OAUTH_CLIENT_ID`, `CLOUDFLARE_OAUTH_CLIENT_SECRET`
+- Supabase: `SUPABASE_OAUTH_CLIENT_ID`, `SUPABASE_OAUTH_CLIENT_SECRET`
+- PlanetScale: `PLANETSCALE_OAUTH_CLIENT_ID`, `PLANETSCALE_OAUTH_CLIENT_SECRET`
+- GitHub: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_SECRET`,
+  `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_WEBHOOK_SECRET`
+
+Register each provider callback on the same externally reachable origin that
+serves `maple start` (the startup banner's URL, or the reverse-proxy origin).
+The callback paths are under `/api/integrations/<provider>/callback`; the UI's
+connect action uses that origin in the provider authorization URL. Railway,
+Vercel, Fleet, AWS, and GCP use their production token/connection flows rather
+than these OAuth client variables. Once connected, local in-process pollers and
+webhook consumers use the same service code as the hosted deployment; providers
+still need network access to Maple for webhooks.
 
 Query commands accept `--format table` for an aligned table instead of JSON, and
 `--debug` to print the compiled SQL and per-query timing to stderr (stdout stays
@@ -180,7 +208,7 @@ language in front:
 | Session ingest       | `packages/local-server/src/session-ingest.ts` | `@maple-dev/browser` sessions: `POST /v1/sessionReplays/meta` (NDJSON into `session_replays`), `/v1/sessionReplays/blob` (one gzipped rrweb chunk per request into `session_replay_events`, events stored inline, inflated size capped at 15 MiB) and `/v1/sessionEvents` (NDJSON into `session_events`; `product_events_mv` copies navigation and custom rows into `product_events`). Same clamps as the hosted gateway. Maple Local lists sessions; the replay player is dashboard-only. |
 | UI (SPA)             | `apps/web` (Vite + Effect UI)                 | The production dashboard is built in self-hosted same-origin mode, compressed into a binary asset pack, and served by `maple start`. It uses the real dashboard routes and APIs rather than the retired `apps/local-ui` pages.                                                                                                                                                                                                                                                             |
 | Control plane        | PGlite + `packages/db` migrations             | PGlite stores users/sessions, dashboards, alert rules, API keys, ingest keys, sources, investigations, and other relational product state. Migration SQL is compressed into the binary and applied on first boot.                                                                                                                                                                                                                                                                          |
-| Product APIs         | `apps/api/src/runtime/local-composition.ts`   | A local Effect layer graph composes the production auth, query-engine, dashboard, alerting, errors, telemetry, users, session-replay, organization, and integration-read services in process. Cloud-only providers are replaced by narrow local adapters.                                                                                                                                                                                                                                  |
+| Product APIs         | `apps/api/src/runtime/local-composition.ts`   | A local Effect layer graph composes the production auth, query-engine, dashboard, alerting, errors, telemetry, users, session-replay, organization, integration, OAuth, polling, and webhook services in process. Only unavailable platform bindings (for example Cloudflare service bindings, queues and cron) are narrow local adapters.                                                                                                                                                  |
 | Live sync            | `apps/api/src/runtime/local-sync.ts`          | PGlite triggers capture committed row operations and exact Postgres transaction ids. `/api/sync/shape` serves the Electric/TanStack shape protocol the dashboard collections already use.                                                                                                                                                                                                                                                                                                  |
 
 chDB allows exactly one connection per process and isn't safe to call

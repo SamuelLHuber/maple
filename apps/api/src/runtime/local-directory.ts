@@ -45,7 +45,7 @@ const unavailable = (feature: string) =>
 		}),
 	)
 
-/** The single local user as the members/roles directory. Writes that need a multi-user directory are explicit residuals. */
+/** The single local user as the members/roles directory; multi-user writes fail explicitly. */
 export const LocalOrgMembersServiceLive = Layer.succeed(OrgMembersService, {
 	listMembers: () => Effect.succeed([rootMember]),
 	listOrganizationsOf: () =>
@@ -112,7 +112,7 @@ export const LocalRolesServiceLive = Layer.succeed(RolesService, {
 	update: () => unavailable("Custom roles"),
 	delete: () => unavailable("Custom roles"),
 	setMemberRole: () => unavailable("Member role changes"),
-	settleMembership: () => Effect.succeed({ permissions: rootPermissions }),
+	settleMembership: () => Effect.succeed({ grants: rootPermissions }),
 } satisfies RolesServiceApi)
 
 /** The one local organization is real; multi-organization provisioning is a cloud directory operation. */

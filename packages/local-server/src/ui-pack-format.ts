@@ -20,9 +20,8 @@ const UiPackJsonString = Schema.fromJsonString(UiPackJson)
 const encodeUiPackJson = Schema.encodeSync(UiPackJsonString)
 const decodeUiPackJson = Schema.decodeUnknownSync(UiPackJsonString)
 
-/** Compressed JSON pack for the full dashboard. One binary string compiles far
- * better than hundreds of individual asset literals, while gzip keeps the minified
- * app near its transfer size inside the executable. */
+/** Compressed dashboard pack: one binary string compiles better than hundreds of
+ * asset literals, with gzip near transfer size. */
 export const encodeUiPack = (entries: ReadonlyArray<UiPackInputEntry>): Buffer => {
 	const files: Record<string, typeof UiPackFileJson.Type> = {}
 	for (const entry of entries) {

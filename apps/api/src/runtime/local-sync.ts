@@ -4,7 +4,7 @@ import {
 	lookupSubscription,
 	ScopeValue,
 	SubscriptionNameSchema,
-	subscriptionPermission,
+	subscriptionPermissions,
 	subscriptionScopeColumn,
 	type SubscriptionName,
 } from "@maple/domain/electric-shapes"
@@ -108,45 +108,73 @@ const jsonObject = (value: unknown): Row => {
 const projectRow = (row: Row, columns: ReadonlyArray<string>, schema: SchemaByColumn): Row => {
 	const out: Row = {}
 	for (const column of columns) {
-		if (column in row) out[column] = normalizeValue(row[column], schema[column]?.type)
+		if (column in row) out[column] = normalizeSyncValue(row[column], schema[column]?.type)
 	}
 	return out
 }
 
-const normalizeValue = (value: unknown, type: string | undefined): Schema.Json => {
+// Electric streams Postgres text values; its client uses the schema header to parse them.
+export const normalizeSyncValue = (value: unknown, type: string | undefined): Schema.Json => {
+	if (typeof value === "string" || value === null) return value
+	if (typeof value === "boolean") return value ? "true" : "false"
+	if (typeof value === "number" || typeof value === "bigint") return String(value)
+	if ((type === "jsonb" || type === "json") && value !== undefined) return encodeJson(value)
 	if (value instanceof Date) return value.toISOString()
-	if (type === "jsonb" || type === "json") {
-		if (typeof value === "string") return value
-		return value === null ? null : encodeJson(value)
-	}
-	// SAFETY: PGlite row values are Postgres JSON-representable values here; Date is converted above.
+	// SAFETY: PGlite row values are Postgres JSON-representable values here.
 	return value as Schema.Json
 }
 
-const keyExpression = (prefix: "NEW" | "OLD", columns: ReadonlyArray<string>) =>
-	`concat_ws(':', ${Arr.join(
-		Arr.map(columns, (column) => `${prefix}.${quoteIdent(column)}::text`),
+const sqlString = (value: string) => `'${Str.replaceAll("'", "''")(value)}'`
+
+const rowObjectExpression = (prefix: "NEW" | "OLD", columns: ReadonlyArray<string>) =>
+	`jsonb_build_object(${Arr.join(
+		Arr.flatMap(columns, (column): ReadonlyArray<string> => [
+			sqlString(column),
+			`${prefix}.${quoteIdent(column)}::text`,
+		]),
 		", ",
 	)})`
 
-const captureFunctionSql = (table: string, primaryKeys: ReadonlyArray<string>) => {
+// Hex-encoded components keep composite keys unambiguous when a group key contains ":".
+export const encodeLocalSyncKey = (values: ReadonlyArray<string | number | bigint>) =>
+	Arr.join(
+		Arr.map(values, (value) => Buffer.from(String(value), "utf8").toString("hex")),
+		":",
+	)
+
+const keyExpression = (prefix: "NEW" | "OLD", columns: ReadonlyArray<string>) =>
+	`concat_ws(':', ${Arr.join(
+		Arr.map(
+			columns,
+			(column) => `encode(convert_to(${prefix}.${quoteIdent(column)}::text, 'UTF8'), 'hex')`,
+		),
+		", ",
+	)})`
+
+const captureFunctionSql = (
+	table: string,
+	primaryKeys: ReadonlyArray<string>,
+	columns: ReadonlyArray<string>,
+) => {
 	const fn = `maple_local_capture_${table}`
 	const newKey = keyExpression("NEW", primaryKeys)
 	const oldKey = keyExpression("OLD", primaryKeys)
+	const newRow = rowObjectExpression("NEW", columns)
+	const oldRow = rowObjectExpression("OLD", columns)
 	return `
 CREATE OR REPLACE FUNCTION ${quoteIdent(fn)}() RETURNS trigger AS $$
 BEGIN
 	IF TG_OP = 'DELETE' THEN
 		INSERT INTO ${quoteIdent(LOCAL_SYNC_TABLE)} (table_name, op, org_id, key, txid, old_json)
-		VALUES (TG_TABLE_NAME, TG_OP, OLD."org_id"::text, ${oldKey}, pg_current_xact_id()::xid::text, to_jsonb(OLD));
+		VALUES (TG_TABLE_NAME, TG_OP, OLD."org_id"::text, ${oldKey}, pg_current_xact_id()::xid::text, ${oldRow});
 		RETURN OLD;
 	ELSIF TG_OP = 'UPDATE' THEN
 		INSERT INTO ${quoteIdent(LOCAL_SYNC_TABLE)} (table_name, op, org_id, key, txid, row_json, old_json)
-		VALUES (TG_TABLE_NAME, TG_OP, NEW."org_id"::text, ${newKey}, pg_current_xact_id()::xid::text, to_jsonb(NEW), to_jsonb(OLD));
+		VALUES (TG_TABLE_NAME, TG_OP, NEW."org_id"::text, ${newKey}, pg_current_xact_id()::xid::text, ${newRow}, ${oldRow});
 		RETURN NEW;
 	ELSE
 		INSERT INTO ${quoteIdent(LOCAL_SYNC_TABLE)} (table_name, op, org_id, key, txid, row_json)
-		VALUES (TG_TABLE_NAME, TG_OP, NEW."org_id"::text, ${newKey}, pg_current_xact_id()::xid::text, to_jsonb(NEW));
+		VALUES (TG_TABLE_NAME, TG_OP, NEW."org_id"::text, ${newKey}, pg_current_xact_id()::xid::text, ${newRow});
 		RETURN NEW;
 	END IF;
 END;
@@ -167,6 +195,17 @@ const CAPTURED_SUBSCRIPTIONS = Schema.decodeSync(Schema.Array(SubscriptionNameSc
 	"alert_destinations_v2",
 	"investigation_v2",
 ])
+
+const tableColumns = async (pglite: PGlite, table: string): Promise<ReadonlyArray<string>> => {
+	const rows = asRows<{ column_name: string }>(
+		await pglite.query(
+			`SELECT column_name FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`,
+			[table],
+		),
+	)
+	return Arr.map(rows, (row) => row.column_name)
+}
 
 /** Installs exact-transaction capture triggers over the whitelisted shape tables. */
 export const installLocalSyncCapture = (pglite: PGlite): Effect.Effect<void, LocalSyncError> =>
@@ -190,7 +229,8 @@ CREATE INDEX IF NOT EXISTS maple_local_sync_events_table_org_seq
 			for (const subscription of CAPTURED_SUBSCRIPTIONS) {
 				const definition = lookupSubscription(subscription)
 				const keys = syncPrimaryKeys(definition.table)
-				await pglite.exec(captureFunctionSql(definition.table, keys))
+				const columns = await tableColumns(pglite, definition.table)
+				await pglite.exec(captureFunctionSql(definition.table, keys, columns))
 			}
 		},
 		catch: syncError("Local sync capture installation failed"),
@@ -283,7 +323,10 @@ export const makeLocalSyncRouter = (pglite: PGlite) => {
 		const definition = lookupSubscription(selection.subscription)
 		const schema = await loadSchema(definition.table)
 		const columns = definition.columns ?? Rec.keys(schema)
-		const selected = Arr.join(Arr.map(columns, quoteIdent), ", ")
+		const selected = Arr.join(
+			Arr.map(columns, (column) => `${quoteIdent(column)}::text AS ${quoteIdent(column)}`),
+			", ",
+		)
 		const params: Array<string> = [orgId]
 		let scopeClause = ""
 		if (selection.scope !== null) {
@@ -315,10 +358,8 @@ export const makeLocalSyncRouter = (pglite: PGlite) => {
 		vary: "authorization",
 		"electric-handle": handle,
 		"electric-offset": String(offset),
-		// Electric only sends cursors on live responses. Sending one on the
-		// initial response makes the client's cache-replay suppression treat the
-		// next page load's fresh snapshot as a replay, so its up-to-date marker is
-		// dropped and dependent collections sit loading until their HTTP fallback.
+		// Electric only sends cursors on live responses; one on the initial snapshot
+		// makes the client suppress the next fresh snapshot as a replay.
 		...(live ? { "electric-cursor": randomUUID() } : undefined),
 		"electric-schema": encodeJson(schema),
 		...(upToDateHeader ? { "electric-up-to-date": "true" } : undefined),
@@ -396,14 +437,13 @@ export const makeLocalSyncRouter = (pglite: PGlite) => {
 	const keyForRow = (subscription: SubscriptionName, row: Row): string => {
 		const definition = lookupSubscription(subscription)
 		const keys = syncPrimaryKeys(definition.table)
-		return Arr.join(
+		return encodeLocalSyncKey(
 			Arr.map(keys, (key) => {
 				const value = row[key]
 				return typeof value === "string" || typeof value === "number" || typeof value === "bigint"
-					? String(value)
+					? value
 					: ""
 			}),
-			":",
 		)
 	}
 
@@ -417,11 +457,14 @@ export const makeLocalSyncRouter = (pglite: PGlite) => {
 					if (!decoded.ok) return textResponse(400, decoded.message)
 					const { selection } = decoded
 					const tenant = yield* auth.resolveTenant(req.headers)
-					const needed = subscriptionPermission(selection.subscription)
-					if (needed !== null && !Policy.can(tenant.permissions, needed)) {
-						return textResponse(403, Policy.denialFor(needed).message)
+					const needed = subscriptionPermissions(selection.subscription)
+					if (
+						Arr.isReadonlyArrayNonEmpty(needed) &&
+						!Arr.some(needed, (permission) => Policy.can(tenant.permissions, permission))
+					) {
+						return textResponse(403, Policy.denialFor(needed[0]).message)
 					}
-					const handle = `${selection.subscription}:${tenant.orgId}`
+					const handle = `${selection.subscription}:${tenant.orgId}${selection.scope === null ? "" : `:${selection.scope.value}`}`
 					const offset = parseOffset(params.get("offset"))
 					const live = params.get("live") === "true"
 					if (offset < 0)

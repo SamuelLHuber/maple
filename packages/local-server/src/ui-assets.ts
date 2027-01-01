@@ -1,7 +1,5 @@
-// Resolves bundled SPA assets for the local server. Two sources, in order:
-//   1. the compressed apps/web pack — baked into the `maple` binary at build time (compiled).
-//   2. apps/web/dist on disk — the dev fallback (`bun run … start`).
-// Returns `undefined` when no SPA is available (API-only mode).
+// Resolves the compiled embedded apps/web pack first, then apps/web/dist in dev.
+// Undefined means API-only mode.
 
 import { Effect, Array as Arr, String as Str } from "effect"
 import { FileSystem } from "effect/FileSystem"

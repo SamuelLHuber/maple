@@ -13,10 +13,7 @@ const pgliteWasmFilePath = assetPath(pgliteWasmPath)
 const initdbWasmFilePath = assetPath(initdbWasmPath)
 const pgliteDataFilePath = assetPath(pgliteDataPath)
 
-/**
- * PGlite's three runtime assets as bytes. In a compiled Bun binary these imports
- * are embedded files; in dev they are ordinary node_modules paths.
- */
+/** PGlite runtime assets: embedded files in the compiled binary, node_modules paths in dev. */
 export const loadEmbeddedPgliteAssets = () => ({
 	wasmModule: new WebAssembly.Module(readFileSync(pgliteWasmFilePath)),
 	initdbWasmModule: new WebAssembly.Module(readFileSync(initdbWasmFilePath)),

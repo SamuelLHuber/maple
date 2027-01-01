@@ -26,10 +26,8 @@ const driverError = (cause: unknown): WarehouseDriverError => {
 	})
 }
 
-/**
- * The `/local/query` execution path without the loopback HTTP hop. It keeps the same parser,
- * read-only guard, canonical statement and engine error shape, for the in-process API composition.
- */
+/** `/local/query` execution without the loopback HTTP hop, preserving its parser,
+ * read-only guard, canonical statement and engine errors. */
 export const makeDirectChdbWarehouseClient = (db: Chdb): WarehouseSqlClient => ({
 	sql: (statement) =>
 		Effect.gen(function* () {

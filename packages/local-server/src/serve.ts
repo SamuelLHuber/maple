@@ -283,12 +283,8 @@ const isEmbeddedApiPath = (pathname: string): boolean =>
 	Str.startsWith("/v2/")(pathname) ||
 	Str.startsWith("/s/")(pathname)
 
-/**
- * Browser access policy. OTLP ingest (`/v1/*`) keeps accepting any loopback
- * page, so browser SDKs in local dev apps can export here. Everything else,
- * including the SQL endpoint, is limited to same-origin and explicitly
- * allowed origins.
- */
+/** Browser access policy: loopback pages may post OTLP for local dev apps;
+ * everything else is same-origin or explicitly trusted. */
 export const isBrowserOriginAllowed = (
 	requestUrl: URL,
 	origin: string | null,
@@ -886,10 +882,8 @@ const handleQuery = (
 		)
 	})
 
-// The UI is the full apps/web build. Mirror apps/web/src/document-headers.ts;
-// loopback serves plain HTTP, so no HSTS. Script-src stays report-only because
-// the loopback bootstrap is inline by design; the enforced policy still blocks
-// objects and foreign framing.
+// Mirrors apps/web/src/document-headers.ts, minus HSTS on loopback HTTP.
+// Script-src stays report-only because the loopback bootstrap is inline.
 const UI_BASE_CONTENT_SECURITY_POLICY = "object-src 'none'; base-uri 'self'"
 const UI_SCRIPT_REPORT_ONLY_POLICY =
 	"script-src 'self' 'unsafe-inline' https://clerk.maple.dev https://*.clerk.accounts.dev https://challenges.cloudflare.com https://*.protect.clerk.com"
@@ -2004,6 +1998,8 @@ const makeFetch =
 				}),
 			})
 		const embeddedApi = context.embeddedApiRef.current
+		// Provider callbacks, webhooks and public status pages cannot carry the remote-access
+		// session; private embedded routes still enforce self-hosted auth inside the API.
 		if (isEmbeddedApiPath(url.pathname)) {
 			if (embeddedApi !== undefined) return respond(await embeddedApi.handle(req))
 			if (options.embeddedApi !== undefined) return respond(text("embedded Maple API is starting", 503))

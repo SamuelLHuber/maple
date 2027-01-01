@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { Context, Duration, Effect, Layer, Number as Num, Queue } from "effect"
 import {
-	AuditEventsQueueProducer,
-	CancellationReviewQueueProducer,
 	PlanetScaleWebhookQueueProducer,
 	RepoScanQueueProducer,
 	VcsBackfillQueueProducer,
@@ -84,18 +82,16 @@ export const LocalQueueProducersLive = Layer.mergeAll(
 	Layer.effect(VcsCiQueueProducer, makeProducer("vcs-ci")),
 	Layer.effect(RepoScanQueueProducer, makeProducer("repo-scan")),
 	Layer.effect(PlanetScaleWebhookQueueProducer, makeProducer("planetscale-webhooks")),
-	Layer.effect(CancellationReviewQueueProducer, makeProducer("cancellation-review")),
-	Layer.effect(AuditEventsQueueProducer, makeProducer("audit-events")),
 ).pipe(Layer.provideMerge(LocalQueueLanesLive))
 
 export const retryLocalMessage = (
 	laneName: string,
 	message: LocalQueueMessage,
 	delaySeconds: number,
-	maxAttempts: number,
+	maxRetries: number,
 ) =>
 	Effect.gen(function* () {
-		if (message.attempts >= maxAttempts) return false
+		if (message.attempts > maxRetries) return false
 		const lanes = yield* LocalQueueLanes
 		yield* lanes.requeue(laneName, message, delaySeconds)
 		return true

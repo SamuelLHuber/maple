@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { randomBytes, randomUUID } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { PGlite } from "@electric-sql/pglite"
 import { MemoryCacheBackendLive, EdgeCacheService } from "@maple/cache"
@@ -11,6 +11,7 @@ import {
 	AuthApiGroup,
 	AuthPublicApiGroup,
 	AuthSessionApiGroup,
+	OrgId,
 	SourcePersistenceError,
 } from "@maple/domain/http"
 import {
@@ -21,15 +22,14 @@ import {
 import { BucketCacheService } from "@maple/query-engine/caching"
 import {
 	Cause,
-	Clock,
 	ConfigProvider,
 	Context,
 	Duration,
 	Effect,
 	Layer,
-	Option,
 	Result,
 	Schedule,
+	Schema,
 	String as Str,
 } from "effect"
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http"
@@ -52,7 +52,6 @@ import {
 	SupportSlackBotToken,
 } from "@maple/infra/secrets"
 import { OrganizationFeatureFlagsService } from "@maple/backend-core/org/OrganizationFeatureFlagsService"
-import { AlertRuntime } from "@maple/backend-notifications/AlertRuntime"
 import { AlertDestinationsService } from "@maple/backend-notifications/AlertDestinationsService"
 import { AlertDeliveryService } from "@maple/backend-alerting/AlertDeliveryService"
 import { AlertMemberNotifier } from "@maple/backend-alerting/AlertMemberNotifier"
@@ -107,16 +106,12 @@ import {
 	PullRequestCiApprovalSinkLive,
 	PullRequestCommentSinkLive,
 } from "@maple/backend-pr-review/pull-request-comment-handler"
-import { SandboxFetcher } from "@maple/backend-platform/bindings"
+import { AiWorkerFetcher, SandboxFetcher, SecurityAuditWorkerFetcher } from "@maple/backend-platform/bindings"
 import { AuditTrailEventSinkLive, AuditTrailService } from "@maple/backend-core/audit-trail/AuditTrailService"
 import { fixVerificationPullRequestHandler } from "@maple/backend-errors/pull-request-sink-live"
 import { PullRequestLookupLive } from "@maple/backend-errors/pull-request-lookup-live"
-import {
-	LocalQueueLanes,
-	LocalQueueProducersLive,
-	localQueueRetryDelaySeconds,
-	retryLocalMessage,
-} from "./local-queues"
+import { LocalQueueProducersLive } from "./local-queues"
+import { LocalPlanetScaleWebhookWorkerLive, LocalVcsQueueWorkersLive } from "./local-queue-workers"
 import { FleetConnectionService } from "@maple/backend-security/device-security/FleetConnectionService"
 import { SignalPresenceService } from "@maple/backend-core/org/SignalPresenceService"
 import { TelemetryReadService } from "@maple/backend-core/warehouse/TelemetryReadService"
@@ -192,7 +187,6 @@ import { HttpRolesLive } from "../routes/internal/roles.http"
 import { HttpIntegrationsLive } from "../routes/internal/integrations.http"
 import { VcsWebhookRouter } from "../routes/webhooks/vcs.http"
 import { PlanetScaleWebhookRouter } from "../routes/webhooks/planetscale.http"
-import { processPlanetScaleWebhookBatch } from "../planetscale-webhook-runtime"
 import { SavedViewsService } from "../services/saved-views/SavedViewsService"
 import { NotFoundRouter } from "../routes/not-found.http"
 import { IntegrationsCallbackRouter } from "../routes/integrations-callback.http"
@@ -270,6 +264,8 @@ const ensureLocalSecret = (dataDir: string, name: string): string => {
 	writeFileSync(path, secret, { mode: 0o600 })
 	return secret
 }
+
+const localOrgId = Schema.decodeSync(OrgId)("local")
 
 /** `WarehouseQueryService` over the embedded chDB engine, with the production executor machinery intact. */
 export const localWarehouseService = (warehouseClient: WarehouseSqlClient): WarehouseQueryServiceApi =>
@@ -362,6 +358,9 @@ export const makeLocalApiComposition = async (
 		ConfigLive.pipe(Layer.provide(config)),
 		edgeCacheLive,
 		FetchHttpClient.layer,
+		AiWorkerFetcher.none,
+		SandboxFetcher.none,
+		SecurityAuditWorkerFetcher.none,
 	)
 	const warehouseLive = Layer.succeed(WarehouseQueryService, localWarehouseService(options.warehouseClient))
 	const auditTrailLive = Layer.effect(AuditTrailService, AuditTrailService.make).pipe(
@@ -383,16 +382,10 @@ export const makeLocalApiComposition = async (
 		Layer.provide(warehouseLive),
 		Layer.provide(databaseLayer),
 	)
-	const auditLogLive = AuditLogService.layerMemory
+	const auditLogLive = Layer.effect(AuditLogService, AuditLogService.make).pipe(
+		Layer.provide(Layer.mergeAll(warehouseLive, auditTrailLive)),
+	)
 	const emailLive = EmailService.layer.pipe(Layer.provide(EmailSender.none), Layer.provide(platformLive))
-	const alertRuntimeLive = Layer.succeed(AlertRuntime, {
-		now: Clock.currentTimeMillis,
-		makeUuid: () => randomUUID(),
-		deliveryTimeoutMs: () => 15_000,
-		schedulerTickBudgetMs: () => 25_000,
-		schedulerEvalTimeoutMs: () => 15_000,
-		schedulerSpreadMs: () => 0,
-	})
 	const optionalIntegrationSecretsLive = Layer.mergeAll(
 		ApnsPrivateKey.layer,
 		CloudflareOAuthClientSecret.layer,
@@ -418,7 +411,6 @@ export const makeLocalApiComposition = async (
 		integrationDependencyLive,
 		warehouseLive,
 		LocalQueueProducersLive,
-		Layer.succeed(SandboxFetcher, Option.none()),
 	)
 	const vcsServicesLive = VcsServicesLive.pipe(Layer.provide(vcsDependencyLive))
 	const pullRequestLookupLive = PullRequestLookupLive.pipe(Layer.provide(vcsDependencyLive))
@@ -439,11 +431,10 @@ export const makeLocalApiComposition = async (
 		Layer.provide(Layer.mergeAll(platformLive, databaseLayer)),
 	)
 	const chatAlertPosterLive = ChatAlertPoster.layer.pipe(
-		Layer.provide(Layer.mergeAll(platformLive, databaseLayer, alertRuntimeLive)),
+		Layer.provide(Layer.mergeAll(platformLive, databaseLayer)),
 	)
 	const alertSupportLive = Layer.mergeAll(
 		platformLive,
-		alertRuntimeLive,
 		emailLive,
 		deliveryProvidersLive,
 		LocalOrgMembersServiceLive,
@@ -480,9 +471,7 @@ export const makeLocalApiComposition = async (
 			),
 		),
 	)
-	const alertRulesLive = AlertRulesService.layer.pipe(
-		Layer.provide(Layer.mergeAll(databaseLayer, alertRuntimeLive)),
-	)
+	const alertRulesLive = AlertRulesService.layer.pipe(Layer.provide(databaseLayer))
 	const alertsLive = Layer.effect(AlertsService, AlertsService.make).pipe(
 		Layer.provide(Layer.mergeAll(InvestigationStarter.layer, investigationsLive)),
 		Layer.provide(FetchHttpClient.layer),
@@ -573,102 +562,12 @@ export const makeLocalApiComposition = async (
 		Layer.provide(vcsDependencyLive),
 		Layer.provide(FindingEmbedder.none),
 	)
-	const vcsQueueWorkersLive = Layer.effectDiscard(
-		Effect.gen(function* () {
-			const lanes = yield* LocalQueueLanes
-			const sync = yield* VcsSyncService
-			const processLane = (laneName: string) =>
-				Effect.forever(
-					Effect.gen(function* () {
-						const message = yield* lanes.take(laneName)
-						yield* sync.processMessage(message.body).pipe(
-							Effect.tap(() =>
-								Effect.logInfo("local VCS queue message processed").pipe(
-									Effect.annotateLogs({ lane: laneName, attempts: message.attempts }),
-								),
-							),
-							Effect.catchCause((cause) =>
-								Effect.gen(function* () {
-									if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt
-									const failure = Option.getOrUndefined(Cause.findErrorOption(cause))
-									const delaySeconds =
-										failure?._tag === "@maple/http/errors/VcsRateLimitedError"
-											? failure.retryAfterSeconds
-											: localQueueRetryDelaySeconds(message.attempts)
-									const retried = yield* retryLocalMessage(
-										laneName,
-										message,
-										delaySeconds,
-										3,
-									)
-									if (!retried) yield* sync.recordExhaustedFailure(message.body)
-									yield* Effect.logWarning("local VCS queue message failed").pipe(
-										Effect.annotateLogs({
-											lane: laneName,
-											attempts: message.attempts,
-											error: Cause.pretty(cause),
-										}),
-									)
-								}),
-							),
-						)
-					}),
-				)
-			yield* Effect.forkScoped(processLane("vcs-sync"))
-			yield* Effect.forkScoped(processLane("vcs-backfill"))
-			yield* Effect.forkScoped(processLane("vcs-ci"))
-			yield* Effect.forkScoped(processLane("repo-scan"))
-		}),
-	).pipe(Layer.provide(Layer.mergeAll(vcsSyncLive, vcsDependencyLive)))
-	const planetScaleWebhookWorkerLive = Layer.effectDiscard(
-		Effect.gen(function* () {
-			const lanes = yield* LocalQueueLanes
-			yield* Effect.forkScoped(
-				Effect.forever(
-					Effect.gen(function* () {
-						const message = yield* lanes.take("planetscale-webhooks")
-						let retry = false
-						const delivery = {
-							body: message.body,
-							attempts: message.attempts,
-							ack: () => {
-								retry = false
-							},
-							retry: () => {
-								retry = true
-							},
-						}
-						yield* processPlanetScaleWebhookBatch({
-							messages: [delivery],
-						}).pipe(
-							Effect.catchCause((cause) =>
-								Cause.hasInterruptsOnly(cause)
-									? Effect.interrupt
-									: Effect.logWarning("local PlanetScale webhook processing failed").pipe(
-											Effect.annotateLogs({ error: Cause.pretty(cause) }),
-											Effect.andThen(
-												Effect.sync(() => {
-													retry = true
-												}),
-											),
-										),
-							),
-						)
-						if (retry) {
-							const retried = yield* retryLocalMessage(
-								"planetscale-webhooks",
-								message,
-								localQueueRetryDelaySeconds(message.attempts),
-								3,
-							)
-							if (!retried)
-								yield* Effect.logWarning("local PlanetScale webhook retries exhausted")
-						}
-					}),
-				),
-			)
-		}),
-	).pipe(Layer.provide(Layer.mergeAll(databaseLayer, vcsDependencyLive)))
+	const vcsQueueWorkersLive = LocalVcsQueueWorkersLive.pipe(
+		Layer.provide(Layer.mergeAll(vcsSyncLive, vcsDependencyLive)),
+	)
+	const planetScaleWebhookWorkerLive = LocalPlanetScaleWebhookWorkerLive.pipe(
+		Layer.provide(Layer.mergeAll(databaseLayer, vcsDependencyLive)),
+	)
 	const vcsScheduledSyncLive = VcsScheduledSyncService.layer.pipe(Layer.provide(vcsDependencyLive))
 	const vcsSchedulerLive = Layer.mergeAll(
 		localSchedulerLive(
@@ -863,49 +762,65 @@ export const makeLocalApiComposition = async (
 		"local Railway metrics poll",
 		Effect.gen(function* () {
 			const railway = yield* RailwayMetricsService
-			yield* railway.pollAllOrgs
+			yield* railway.pollOrg(localOrgId)
 		}),
+		Duration.minutes(5),
 	).pipe(Layer.provide(tokenIntegrationProvidersLive))
 	const cloudflareSchedulerLive = localSchedulerLive(
 		"local Cloudflare analytics poll",
 		Effect.gen(function* () {
 			const cloudflare = yield* CloudflareAnalyticsService
-			yield* cloudflare.pollAllOrgs
+			yield* cloudflare.pollOrg(localOrgId)
 		}),
+		Duration.minutes(5),
 	).pipe(Layer.provide(cloudflareProvidersLive))
 	const vercelSchedulerLive = localSchedulerLive(
 		"local Vercel poll",
 		Effect.gen(function* () {
 			const vercel = yield* VercelIntegrationService
-			yield* vercel.pollAllOrgs
+			yield* vercel.pollOrg(localOrgId)
 		}),
+		Duration.minutes(5),
 	).pipe(Layer.provide(vercelProvidersLive))
-	const supabaseSchedulerLive = localSchedulerLive(
-		"local Supabase poll",
-		Effect.gen(function* () {
-			const connections = yield* SupabaseConnectionService
-			const logs = yield* SupabaseLogsService
-			const insights = yield* SupabaseInsightsService
-			yield* Effect.all([connections.discoverAllOrgs, logs.pollAllOrgs, insights.pollAllOrgs], {
-				concurrency: 3,
-			})
-		}),
+	const supabaseSchedulerLive = Layer.mergeAll(
+		localSchedulerLive(
+			"local Supabase discovery",
+			Effect.gen(function* () {
+				const connections = yield* SupabaseConnectionService
+				yield* connections.discoverOrg(localOrgId)
+			}),
+			Duration.hours(1),
+		),
+		localSchedulerLive(
+			"local Supabase logs poll",
+			Effect.gen(function* () {
+				const logs = yield* SupabaseLogsService
+				yield* logs.pollOrg(localOrgId)
+			}),
+		),
+		localSchedulerLive(
+			"local Supabase insights poll",
+			Effect.gen(function* () {
+				const insights = yield* SupabaseInsightsService
+				yield* insights.pollOrg(localOrgId)
+			}),
+			Duration.minutes(15),
+		),
 	).pipe(Layer.provide(supabaseProvidersLive))
 	const searchConsoleSchedulerLive = localSchedulerLive(
 		"local Search Console import tick",
 		Effect.gen(function* () {
 			const importer = yield* SearchConsoleImportService
-			yield* importer.pollAllSites
+			yield* importer.importOrg(localOrgId)
 		}),
 	).pipe(Layer.provide(searchConsoleProvidersLive))
 	const alertSchedulerLive = localSchedulerLive(
 		"local alert scheduler tick",
 		Effect.gen(function* () {
 			const alerts = yield* AlertsService
-			yield* Effect.all(
-				[alerts.runSchedulerTick("standard"), alerts.runSchedulerTick("long_query")],
-				{ concurrency: 2 },
-			)
+			yield* Effect.all([alerts.runSchedulerTick("standard"), alerts.runSchedulerTick("long_query")], {
+				concurrency: 2,
+			})
 		}),
 	).pipe(Layer.provide(alertsLive))
 	const dashboardWidgetDataLive = Layer.effect(
@@ -1003,7 +918,6 @@ export const makeLocalApiComposition = async (
 				LocalQueueProducersLive,
 				platformLive,
 				databaseLayer,
-				alertRuntimeLive,
 				OrganizationFeatureFlagsService.allEnabled,
 				WarehouseConfig.layer,
 				PreviewSigninKey.layer,

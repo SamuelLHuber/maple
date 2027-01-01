@@ -2,6 +2,9 @@
 	"name": "@maple/api",
 	"private": true,
 	"type": "module",
+	"exports": {
+		"./local-composition": "./src/runtime/local-composition.ts"
+	},
 	"scripts": {
 		"db:generate": "bun run --cwd ../../packages/db db:generate",
 		"test": "vitest run",

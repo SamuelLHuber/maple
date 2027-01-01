@@ -3323,9 +3323,8 @@ const refuseRestoreDebris = (dataDir: string): Effect.Effect<void, CheckpointFai
 			)
 	})
 
-/** Move full-local product state into the soon-to-be-live restored root. The transaction phase
- * intentionally does not change here: after a crash part-way through, reconciliation simply moves
- * the entries that have not moved yet and then continues the same live swap. */
+/** Move product state into the restored root without changing transaction phase;
+ * crash reconciliation resumes the same move and live swap. */
 const moveProductStateIntoRestoredLive = (
 	live: string,
 	restoreData: string,
