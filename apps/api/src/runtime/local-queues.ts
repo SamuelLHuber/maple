@@ -1,6 +1,18 @@
 import { randomUUID } from "node:crypto"
 import type { PGlite } from "@electric-sql/pglite"
-import { Context, Duration, Effect, Layer, Number as Num, Predicate, Queue, Schedule, Schema } from "effect"
+import {
+	Array as Arr,
+	Context,
+	Duration,
+	Effect,
+	Layer,
+	Number as Num,
+	Option,
+	Predicate,
+	Queue,
+	Schedule,
+	Schema,
+} from "effect"
 import {
 	PlanetScaleWebhookQueueProducer,
 	QueueSendError,
@@ -33,6 +45,10 @@ export interface LocalQueueLanesApi {
 		body: Schema.Json,
 		delaySeconds?: number,
 	) => Effect.Effect<void, LocalQueueError>
+	readonly enqueueBatch: (
+		name: string,
+		messages: ReadonlyArray<{ readonly body: Schema.Json; readonly delaySeconds?: number }>,
+	) => Effect.Effect<void, LocalQueueError>
 	readonly requeue: (
 		name: string,
 		message: LocalQueueMessage,
@@ -53,6 +69,7 @@ const STORE_RETRY = Schedule.spaced(Duration.seconds(1))
 const JsonString = Schema.fromJsonString(Schema.Json)
 const encodeJson = Schema.encodeEffect(JsonString)
 const decodeJson = Schema.decodeUnknownEffect(JsonString)
+const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))
 
 interface StoredMessageRow {
 	readonly id: string
@@ -130,22 +147,36 @@ export const makeLocalQueueLanesLive = (pglite: PGlite) =>
 			const notify = (name: string) =>
 				Effect.flatMap(notifier(name), (queue) => Queue.offer(queue, undefined)).pipe(Effect.asVoid)
 
-			const insert = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
+			const insertRows = (
+				name: string,
+				rows: ReadonlyArray<LocalQueueMessage & { readonly delaySeconds: number }>,
+			) =>
 				Effect.gen(function* () {
-					const body = yield* encodeJson(message.body).pipe(
-						Effect.mapError(failure("serialize", name)),
-					)
+					const payload = yield* encodeJson(
+						Arr.map(rows, (row) => ({
+							id: row.id,
+							body: row.body,
+							attempts: row.attempts,
+							delay: row.delaySeconds,
+						})),
+					).pipe(Effect.mapError(failure("serialize", name)))
 					yield* query(
 						"write",
 						name,
 						`INSERT INTO ${QUEUE_TABLE} (lane, id, body, attempts, available_at)
-						 VALUES ($1, $2, $3, $4, now() + (greatest(0, $5::double precision) * interval '1 second'))
+						 SELECT
+						  $1,
+						  value->>'id',
+						  (value->'body')::text,
+						  (value->>'attempts')::integer,
+						  now() + (greatest(0, (value->>'delay')::double precision) * interval '1 second')
+						 FROM jsonb_array_elements($2::jsonb) AS value
 						 ON CONFLICT (lane, id) DO UPDATE SET
 						  body = EXCLUDED.body,
 						  attempts = EXCLUDED.attempts,
 						  available_at = EXCLUDED.available_at,
 						  leased_at = NULL`,
-						[name, message.id, body, message.attempts, delaySeconds],
+						[name, payload],
 					)
 					yield* notify(name)
 				})
@@ -175,17 +206,31 @@ export const makeLocalQueueLanesLive = (pglite: PGlite) =>
 					} satisfies LocalQueueMessage
 				})
 
+			const enqueueBatch = (
+				name: string,
+				messages: ReadonlyArray<{ readonly body: Schema.Json; readonly delaySeconds?: number }>,
+			) =>
+				messages.length === 0
+					? Effect.void
+					: insertRows(
+							name,
+							Arr.map(messages, (message) => ({
+								id: randomUUID(),
+								body: message.body,
+								attempts: 1,
+								delaySeconds: message.delaySeconds ?? 0,
+							})),
+						)
 			const enqueue = (name: string, body: Schema.Json, delaySeconds = 0) =>
-				insert(name, { id: randomUUID(), body, attempts: 1 }, delaySeconds)
+				enqueueBatch(name, [{ body, delaySeconds }])
 			const requeue = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
-				insert(
-					name,
+				insertRows(name, [
 					{
 						...message,
 						attempts: Num.increment(message.attempts),
+						delaySeconds,
 					},
-					delaySeconds,
-				)
+				])
 			const take = (name: string): Effect.Effect<LocalQueueMessage, LocalQueueError> =>
 				Effect.gen(function* () {
 					const wakeups = yield* notifier(name)
@@ -205,7 +250,7 @@ export const makeLocalQueueLanesLive = (pglite: PGlite) =>
 					name,
 					message.id,
 				]).pipe(Effect.asVoid)
-			return { enqueue, requeue, take, ack }
+			return { enqueue, enqueueBatch, requeue, take, ack }
 		}),
 	)
 
@@ -213,12 +258,22 @@ const makeProducer = (laneName: string): Effect.Effect<QueueProducer, never, Loc
 	Effect.gen(function* () {
 		const lanes = yield* LocalQueueLanes
 		const enqueueOne = (message: { readonly body: unknown; readonly delaySeconds?: number }) =>
-			Schema.decodeUnknownEffect(Schema.Json)(message.body).pipe(
-				Effect.flatMap((body) => lanes.enqueue(laneName, body, message.delaySeconds)),
-				Effect.mapError((error) => new QueueSendError({ message: error.message, cause: error })),
+			encodeUnknownJson(message.body).pipe(
+				Effect.flatMap(decodeJson),
+				Effect.map((body) => ({
+					body,
+					...Option.match(Option.fromUndefinedOr(message.delaySeconds), {
+						onNone: () => undefined,
+						onSome: (delaySeconds) => ({ delaySeconds }),
+					}),
+				})),
 			)
 		return {
-			sendBatch: (messages) => Effect.forEach(messages, enqueueOne, { discard: true }),
+			sendBatch: (messages) =>
+				Effect.forEach(messages, enqueueOne).pipe(
+					Effect.flatMap((entries) => lanes.enqueueBatch(laneName, entries)),
+					Effect.mapError((error) => new QueueSendError({ message: error.message, cause: error })),
+				),
 		}
 	})
 

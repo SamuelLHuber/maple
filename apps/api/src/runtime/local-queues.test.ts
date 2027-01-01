@@ -1,9 +1,11 @@
 import { PGlite } from "@electric-sql/pglite"
 import { expect, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Layer, Record as Rec } from "effect"
+import { VcsSyncQueueProducer } from "@maple/backend-platform/bindings"
 import {
 	ackLocalMessage,
 	LocalQueueLanes,
+	LocalQueueProducersLive,
 	makeLocalQueueLanesLive,
 	prepareLocalQueueStore,
 	retryLocalMessage,
@@ -50,4 +52,33 @@ it.effect("redelivers an unacknowledged message after restart", () => {
 		)
 		expect(remaining.rows[0]?.count).toBe(0)
 	}).pipe(Effect.ensuring(Effect.promise(() => pg.close())))
+})
+
+it.effect("stores a batch as one durable write", () => {
+	const pg = new PGlite()
+	return Effect.gen(function* () {
+		yield* prepareLocalQueueStore(pg)
+		const lanes = yield* LocalQueueLanes
+		yield* lanes.enqueueBatch("test", [{ body: { value: 1 } }, { body: { value: 2 } }])
+		const first = yield* lanes.take("test")
+		const second = yield* lanes.take("test")
+		expect([first.body, second.body]).toEqual(expect.arrayContaining([{ value: 1 }, { value: 2 }]))
+		yield* ackLocalMessage("test", first)
+		yield* ackLocalMessage("test", second)
+	}).pipe(Effect.provide(makeLocalQueueLanesLive(pg)), Effect.ensuring(Effect.promise(() => pg.close())))
+})
+
+it.effect("normalizes optional undefined job fields before validating JSON", () => {
+	const pg = new PGlite()
+	const queueLive = LocalQueueProducersLive.pipe(Layer.provideMerge(makeLocalQueueLanesLive(pg)))
+	return Effect.gen(function* () {
+		yield* prepareLocalQueueStore(pg)
+		const producer = yield* VcsSyncQueueProducer
+		yield* producer.sendBatch([{ body: { kind: "proof", requestId: undefined } }])
+		const lanes = yield* LocalQueueLanes
+		const message = yield* lanes.take("vcs-sync")
+		expect(message.body).toEqual({ kind: "proof" })
+		expect(Rec.keys(message.body as Record<string, unknown>)).toEqual(["kind"])
+		yield* ackLocalMessage("vcs-sync", message)
+	}).pipe(Effect.provide(queueLive), Effect.ensuring(Effect.promise(() => pg.close())))
 })
