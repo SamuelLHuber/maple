@@ -120,7 +120,10 @@ connect action uses that origin in the provider authorization URL. Railway,
 Vercel, Fleet, AWS, and GCP use their production token/connection flows rather
 than these OAuth client variables. Once connected, local in-process pollers and
 webhook consumers use the same service code as the hosted deployment; providers
-still need network access to Maple for webhooks.
+still need network access to Maple for webhooks. The queue lanes behind those
+consumers are memory-backed rather than durable Cloudflare Queues, so a message
+not yet consumed does not survive process shutdown; use provider redelivery or
+the normal resynchronization path to recover it.
 
 Query commands accept `--format table` for an aligned table instead of JSON, and
 `--debug` to print the compiled SQL and per-query timing to stderr (stdout stays
