@@ -41,7 +41,7 @@ it.effect("redelivers an unacknowledged message after restart", () => {
 			const redelivered = yield* lanes.take("test")
 			expect(redelivered.id).toBe(first.id)
 			expect(redelivered.body).toEqual({ value: 42 })
-			expect(redelivered.attempts).toBe(1)
+			expect(redelivered.attempts).toBe(2)
 			yield* ackLocalMessage("test", redelivered)
 		}).pipe(Effect.provide(makeLocalQueueLanesLive(pg)))
 

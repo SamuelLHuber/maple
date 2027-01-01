@@ -88,7 +88,9 @@ CREATE TABLE IF NOT EXISTS ${QUEUE_TABLE} (
 CREATE INDEX IF NOT EXISTS maple_local_queue_messages_available
 	ON ${QUEUE_TABLE} (lane, available_at, created_at)
 	WHERE leased_at IS NULL;
-UPDATE ${QUEUE_TABLE} SET leased_at = NULL;
+UPDATE ${QUEUE_TABLE}
+SET leased_at = NULL, attempts = attempts + 1
+WHERE leased_at IS NOT NULL;
 `),
 		catch: prepareFailure,
 	}).pipe(Effect.asVoid)
