@@ -17,6 +17,7 @@
 	"dependencies": {
 		"@effect/platform-bun": "catalog:effect",
 		"@maple-dev/effect-sdk": "workspace:*",
+		"@maple/api": "workspace:*",
 		"@maple/domain": "workspace:*",
 		"@maple/eventing-core": "workspace:*",
 		"@maple/local-server": "workspace:*",
@@ -28,6 +29,7 @@
 		"effect": "catalog:effect"
 	},
 	"devDependencies": {
+		"@cloudflare/workers-types": "catalog:alchemy",
 		"@effect/vitest": "catalog:effect",
 		"@maple/oracle": "workspace:*",
 		"@maple/query-engine-integrations": "workspace:*",

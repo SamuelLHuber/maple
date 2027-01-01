@@ -27,5 +27,9 @@
 		"typescript": "catalog:tooling",
 		"vitest": "catalog:",
 		"woff2-encoder": "2.0.0"
+	},
+	"exports": {
+		"./handler": "./src/handler.ts",
+		"./ports": "./src/ports.ts"
 	}
 }

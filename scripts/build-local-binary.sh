@@ -4,16 +4,17 @@
 #
 # Pipeline:
 #   1. Build the workspace packages consumed through gitignored `dist/` paths.
-#   2. Build the lightweight SPA (`apps/local-ui` → its `dist/`).
-#   3. Inline that dist into packages/local-server/src/ui-embed.gen.ts so
-#      `bun build --compile` bakes the SPA into the binary.
+#   2. Build the full self-hosted dashboard (`apps/web` → its `dist/`).
+#   3. Inline that dist into packages/local-server/src/ui-pack.gen.ts and the
+#      SQL migrations into packages/db/src/migration-pack.gen.ts so
+#      `bun build --compile` bakes them into the binary.
 #   4. Compile apps/cli (the CLI + the OTLP-ingest/query server) into a single
 #      executable with `bun build --compile`. The schema artifacts and SPA are
 #      embedded; the OTLP encoders run in-process; chDB is reached via bun:ffi.
 #   5. Download libchdb (pinned in packages/local-server/libchdb.json) for the host
 #      platform and place it beside the binary. At runtime `maple` dlopens the
 #      sibling libchdb (resolved relative to its own path), no rpath tricks.
-#   6. Restore the committed ui-embed.gen.ts stub so the tree stays clean.
+#   6. Restore the committed generated-pack dev stubs so the tree stays clean.
 #
 # The distributable is a 2-file bundle: `maple` + `libchdb.so`. Keep them in the
 # same directory.
@@ -30,7 +31,8 @@ OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
 # @maple-dev/alchemy sidecar builds and downloads from the same manifest.
 LIBCHDB_MANIFEST="$REPO_ROOT/packages/local-server/libchdb.json"
 LIBCHDB_VERSION="${LIBCHDB_VERSION:-$(bun -p "require(process.argv[1]).version" "$LIBCHDB_MANIFEST")}"
-UI_EMBED="$REPO_ROOT/packages/local-server/src/ui-embed.gen.ts"
+UI_PACK="$REPO_ROOT/packages/local-server/src/ui-pack.gen.ts"
+MIGRATION_PACK="$REPO_ROOT/packages/db/src/migration-pack.gen.ts"
 
 # Version baked into the binary via `bun build --define`. The release workflow
 # passes the tag; a local build defaults to `git describe` (or "dev").
@@ -59,20 +61,39 @@ cd "$REPO_ROOT"
 
 # Several workspace packages are published from gitignored `dist/` directories.
 # A fresh checkout / CI only runs `bun install`, so build the repository's
-# canonical prerequisite set before local-ui or the CLI resolves those imports.
+# canonical prerequisite set before the dashboard or the CLI resolves those imports.
 echo "==> Building workspace prerequisites"
 bun run alchemy:build-deps
 
-echo "==> Building local-ui SPA"
-bun run --filter @maple/local-ui build
+echo "==> Building full self-hosted Maple dashboard"
+VITE_MAPLE_AUTH_MODE=self_hosted bun run --filter @maple/web build
 
-echo "==> Inlining SPA into ui-embed.gen.ts"
-restore_stub() { git -C "$REPO_ROOT" checkout -- "$UI_EMBED" 2>/dev/null || true; }
+echo "==> Inlining dashboard into ui-pack.gen.ts"
+restore_stub() {
+	cat > "$UI_PACK" <<'EOF_STUB'
+// Generated at build time by scripts/gen-ui-pack.ts. This committed dev stub
+// means "no embedded pack", so the server falls back to apps/web/dist on disk.
+export const embeddedUiPack: string | undefined = undefined
+EOF_STUB
+	cat > "$MIGRATION_PACK" <<'EOF_STUB'
+// Generated at build time by scripts/gen-migration-pack.ts. This committed dev
+// stub means migrations are read from packages/db/drizzle on disk.
+export const embeddedMigrationPack: string | undefined = undefined
+EOF_STUB
+}
 trap restore_stub EXIT
-bun run "$REPO_ROOT/scripts/gen-ui-embed.ts"
+bun run "$REPO_ROOT/scripts/gen-ui-pack.ts"
+
+echo "==> Packing Postgres migrations into migration-pack.gen.ts"
+bun run "$REPO_ROOT/scripts/gen-migration-pack.ts"
 
 echo "==> Compiling maple binary (bun build --compile) — version $MAPLE_BUILD_VERSION"
 bun build apps/cli/src/bin.ts --compile \
+	--external "cloudflare:*" \
+	--external "@alchemy.run/frontend-frameworks/astro/config" \
+	--external react-devtools-core \
+	--external esbuild \
+	--external "@vitejs/devtools/config" \
 	--define "__MAPLE_VERSION__=\"$MAPLE_BUILD_VERSION\"" \
 	--define "__CHDB_VERSION__=\"$LIBCHDB_VERSION\"" \
 	${COMPILE_TARGET[@]+"${COMPILE_TARGET[@]}"} \

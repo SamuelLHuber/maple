@@ -5,6 +5,7 @@
 import { Component } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Redacted, Schema } from "effect"
+import { LOCAL_LOOPBACK_ROOT_PASSWORD } from "@maple/domain/local-auth"
 import { SignInEvents, SignInMessage, SignInWithRootPassword, Submission } from "./messages"
 import { SignInForm } from "./view"
 
@@ -31,9 +32,20 @@ const SignInDef = Html.component({
 	events: SignInEvents,
 })
 
+const hasLoopbackBootstrap = (): boolean =>
+	typeof window !== "undefined" &&
+	(window as { readonly __MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__?: boolean })
+		.__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__ === true
+
 /** The form with no login wired: tests, labs and parity renders give `SignInWithRootPassword` a fake. */
 export const SignInPageNoDeps = SignInDef.make({
-	init: () => initialSignIn,
+	init: ($) => {
+		if (!hasLoopbackBootstrap()) return $.set(initialSignIn)
+		const password = Redacted.make(LOCAL_LOOPBACK_ROOT_PASSWORD)
+		return $.set({ ...initialSignIn, password, submission: Submission.Submitting() }).run(
+			SignInWithRootPassword.make({ password }),
+		)
+	},
 	update: {
 		UpdatedPassword: ($, { value }) => $.evolve({ password: value }),
 		FocusedPassword: ($) => $.evolve({ isPasswordFocused: true }),

@@ -1,5 +1,5 @@
 /**
- * Kit-first rules for the dashboard (`apps/web`) and Maple Local (`apps/local-ui`), wired into the
+ * Kit-first rules for the dashboard (`apps/web`), wired into the
  * `maple` plugin. Pages compose the kit (`packages/views/src/kit`, each app's `src/kit`) instead
  * of rebuilding controls from raw elements or the kit's style exports; values come from tokens. See "Build from the kit" in
  * `docs/design-rules.md`.

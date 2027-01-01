@@ -101,13 +101,6 @@ for app in landing web; do
 	ico "$TILE" "$MARK" "apps/$app/public/favicon.ico"
 done
 
-# local mode inverts to the "Fired" colorway: amber tile, ink tree. Local and
-# the hosted app are routinely open in adjacent tabs, and at 16px the only thing
-# that separates two favicons is overall value, not detail: Soot is a dark chip,
-# Fired an amber one. Keep this in step with apps/local-ui/public/favicon.svg,
-# which carries the same swap and the longer note.
-ico "$MARK" "$TILE" "apps/local-ui/public/favicon.ico"
-
 for size in 192 512; do
 	render "$TMP/square.svg" "$size" "$TMP/logo$size.png"
 	flatten "$TMP/logo$size.png" "$TMP/flat$size.png"

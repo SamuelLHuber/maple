@@ -12,19 +12,13 @@ export const DEV_APPS = [
 	"web",
 	"landing",
 	"ingest",
-	"local-ui",
 	"scraper",
 ] as const
 
 export type DevApp = (typeof DEV_APPS)[number]
 
 /** The apps that run their own `dev` script as a child process; the rest are Workers on alchemy's local runtime. */
-export const DEV_PROCESS_APPS = [
-	"landing",
-	"ingest",
-	"local-ui",
-	"scraper",
-] as const satisfies ReadonlyArray<DevApp>
+export const DEV_PROCESS_APPS = ["landing", "ingest", "scraper"] as const satisfies ReadonlyArray<DevApp>
 
 export const isDevApp = (value: string): value is DevApp =>
 	(DEV_APPS as ReadonlyArray<string>).includes(value)

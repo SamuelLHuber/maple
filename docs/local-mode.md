@@ -1,12 +1,19 @@
 # Local mode
 
 Local mode runs Maple as a single self-contained binary: OTLP ingest, an
-embedded ClickHouse (chDB) store, a query API, and a UI. No cloud, no Tinybird,
-no auth. It is for poking at telemetry on your own machine and for the
-distributable "try Maple locally" bundle.
+embedded ClickHouse (chDB) telemetry store, an embedded PGlite control-plane
+store, the real Maple API services, and the full Maple dashboard. No cloud
+control plane, Tinybird, Clerk, or separate local UI is required. It is for
+poking at telemetry on your own machine and for the distributable "try Maple
+locally" bundle.
 
 Everything is single-tenant: every row is written under `org_id = "local"`, and
-every compiled query filters on it.
+every compiled query filters on it. Loopback use bootstraps the single root
+user automatically; non-loopback use is protected by the local access token
+below. Provider integrations run their production OAuth, connection, polling,
+webhook, and read-model code in the local binary when the operator supplies real
+provider apps or credentials. Managed cloud control-plane pieces and external delivery
+systems remain explicit residuals rather than hidden cloud dependencies.
 
 ## Install
 
@@ -47,22 +54,21 @@ retires Intel macOS in Fall 2027, and the target goes away with it.
 Then:
 
 ```bash
-maple start              # OTLP ingest + embedded ClickHouse on :4318, and the UI bundled in this binary
-maple start --hosted-ui  # …point at the UI hosted on local.maple.dev instead
-maple start -d         # …or detached; logs to ~/.maple/maple.log (rotated at 10 MiB), stop with `maple stop`
+maple start              # OTLP ingest + embedded stores + full Maple dashboard on :4318
+maple start -d           # …or detached; logs to ~/.maple/maple.log (rotated at 10 MiB), stop with `maple stop`
 maple services         # query the running server
 maple traces
 ```
 
 Local mode binds to `127.0.0.1` by default. To make the bundled dashboard and
 APIs reachable from another machine, set a bind host explicitly and use the
-same-origin offline UI:
+bundled same-origin UI:
 
 ```bash
 MAPLE_LOCAL_BIND_HOST=0.0.0.0 \
 MAPLE_LOCAL_ADVERTISE_HOST=maple.home.arpa \
-  maple start --offline
-# Equivalent: maple start --host 0.0.0.0 --advertise-host maple.home.arpa --offline
+  maple start
+# Equivalent: maple start --host 0.0.0.0 --advertise-host maple.home.arpa
 ```
 
 Off loopback, set two secrets (`packages/local-server/src/remote-auth.ts`), each at
@@ -70,30 +76,55 @@ least 16 characters:
 
 - `MAPLE_LOCAL_INGEST_KEY` guards `/v1/*` (`Authorization: Bearer` or
   `x-maple-ingest-key`, as hosted ingest). Write-only: it never opens a read.
-- `MAPLE_LOCAL_ACCESS_TOKEN` guards every other route but `/health`. `/login`
-  exchanges it for a stateless HMAC session cookie (30 days, keyed by the
-  token, so rotating it signs everyone out); scripts and the CLI send it as a
-  Bearer token. The server's own maintenance token still opens `/local/*` and
-  the event-consumer token still opens claims and acks. Failed sign-ins and
-  wrong Bearer tokens are throttled per client address (10 a minute, 429 with
-  `Retry-After`) under a server-wide ceiling of 100 a minute. Behind a proxy
-  every client shares the proxy's address.
+- `MAPLE_LOCAL_ACCESS_TOKEN` is the root password for the embedded full-product
+  sign-in and the bearer token scripts and the CLI use. Rotating it signs out
+  existing local sessions. The server's own maintenance token still opens
+  `/local/*` and the event-consumer token still opens claims and acks. Failed
+  sign-ins and wrong Bearer tokens are throttled per client address (10 a
+  minute, 429 with `Retry-After`) under a server-wide ceiling of 100 a minute.
+  Behind a proxy every client shares the proxy's address.
 
 With an access token, a browser request is same-origin when its `Origin` host
 matches the request's `Host`, so a platform hostname works without
-`--advertise-host`; a DNS-rebinding page reaches the listener but never holds
-the cookie. Ingest keeps the advertised-host rule. Without the secrets the
-listener is open as before and the startup banner says so; use that only on a
-trusted network. Open the advertised URL from another machine. The `--hosted-ui` page
-at `local.maple.dev` always talks to the
-browser machine's loopback address, so it cannot reach a remote local-mode server.
+`--advertise-host`; a DNS-rebinding page reaches the listener but does not hold
+the bearer token. Ingest keeps the advertised-host rule. Without the secrets
+the listener is open as before and the startup banner says so; use that only on
+a trusted network. Open the advertised URL from another machine.
 
-By default `maple start` serves the dashboard bundled into the binary.
-`--hosted-ui` points you at the auto-updating copy on `local.maple.dev` instead,
-which talks back to this binary on loopback and can trip the browser's
-local-network permission prompt (see
-[Where the UI comes from](#where-the-ui-comes-from)). `--offline` is the default
-now and is kept for compatibility. The startup banner prints the right URL for the mode you chose.
+`maple start` always serves the full dashboard bundled into the binary.
+`--offline` and `--hosted-ui` remain accepted as compatibility no-ops for older
+commands; the legacy hosted `apps/local-ui` dashboard is no longer used.
+
+### Provider integrations
+
+The embedded service graph uses the same integration implementations as the
+hosted product. OAuth-backed providers need an operator-registered provider
+application; token-backed providers need the provider token entered in the UI.
+Maple does not fabricate provider accounts or data.
+
+Set OAuth client configuration before `maple start` when using those providers:
+
+- Linear: `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`
+- Google Search Console: `GOOGLE_SEARCH_CONSOLE_CLIENT_ID`,
+  `GOOGLE_SEARCH_CONSOLE_CLIENT_SECRET`
+- Cloudflare: `CLOUDFLARE_OAUTH_CLIENT_ID`, `CLOUDFLARE_OAUTH_CLIENT_SECRET`
+- Supabase: `SUPABASE_OAUTH_CLIENT_ID`, `SUPABASE_OAUTH_CLIENT_SECRET`
+- PlanetScale: `PLANETSCALE_OAUTH_CLIENT_ID`, `PLANETSCALE_OAUTH_CLIENT_SECRET`
+- GitHub: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_SECRET`,
+  `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_WEBHOOK_SECRET`
+
+Register each provider callback on the same externally reachable origin that
+serves `maple start` (the startup banner's URL, or the reverse-proxy origin).
+The callback paths are under `/api/integrations/<provider>/callback`; the UI's
+connect action uses that origin in the provider authorization URL. Railway,
+Vercel, Fleet, AWS, and GCP use their production token/connection flows rather
+than these OAuth client variables. Once connected, local in-process pollers and
+webhook consumers use the same service code as the hosted deployment; providers
+still need network access to Maple for webhooks. The queue lanes behind those
+consumers are durable PGlite-backed at-least-once lanes rather than Cloudflare
+Queues. Messages are leased while processed, redelivered after an interrupted
+process, delayed for retries in the same control-plane database, and deleted only
+after acknowledgement.
 
 Query commands accept `--format table` for an aligned table instead of JSON, and
 `--debug` to print the compiled SQL and per-query timing to stderr (stdout stays
@@ -179,7 +210,10 @@ language in front:
 | Embedded ClickHouse  | `packages/local-server/src/chdb.ts`           | `dlopen`s `libchdb` via `bun:ffi` (the `chdb_*` accessor C API) and holds a single connection for the process.                                                                                                                                                                                                                                                                                                                                                                             |
 | OTLP → rows          | `packages/local-server/src/otlp/`             | Decodes OTLP protobuf/JSON (protobufjs) and encodes each signal to per-table NDJSON, matching the generated `local-inserts.json` schema exactly. Ported from the production Rust encoders so row shapes can't diverge.                                                                                                                                                                                                                                                                     |
 | Session ingest       | `packages/local-server/src/session-ingest.ts` | `@maple-dev/browser` sessions: `POST /v1/sessionReplays/meta` (NDJSON into `session_replays`), `/v1/sessionReplays/blob` (one gzipped rrweb chunk per request into `session_replay_events`, events stored inline, inflated size capped at 15 MiB) and `/v1/sessionEvents` (NDJSON into `session_events`; `product_events_mv` copies navigation and custom rows into `product_events`). Same clamps as the hosted gateway. Maple Local lists sessions; the replay player is dashboard-only. |
-| UI (SPA)             | `apps/local-ui` (Vite + Effect UI)            | Pages compile queries with `CH.compile(...)` and POST to `/local/query`. The same build is inlined into the binary (the default) **and** deployed to `local.maple.dev` for `--hosted-ui` (see [release bundle](#release-bundle)); it picks its query base URL from `window.location` at runtime (see [Where the UI comes from](#where-the-ui-comes-from)).                                                                                                                       |
+| UI (SPA)             | `apps/web` (Vite + Effect UI)                 | The production dashboard is built in self-hosted same-origin mode, compressed into a binary asset pack, and served by `maple start`. It uses the real dashboard routes and APIs rather than the retired `apps/local-ui` pages.                                                                                                                                                                                                                                                             |
+| Control plane        | PGlite + `packages/db` migrations             | PGlite stores users/sessions, dashboards, alert rules, API keys, ingest keys, sources, investigations, and other relational product state. Migration SQL is compressed into the binary and applied on first boot.                                                                                                                                                                                                                                                                          |
+| Product APIs         | `apps/api/src/runtime/local-composition.ts`   | A local Effect layer graph composes the production auth, query-engine, dashboard, alerting, errors, telemetry, users, session-replay, organization, integration, OAuth, polling, and webhook services in process. Only unavailable platform bindings (for example Cloudflare service bindings, queues and cron) are narrow local adapters.                                                                                                                                                 |
+| Live sync            | `apps/api/src/runtime/local-sync.ts`          | PGlite triggers capture committed row operations and exact Postgres transaction ids. `/api/sync/shape` serves the Electric/TanStack shape protocol the dashboard collections already use.                                                                                                                                                                                                                                                                                                  |
 
 chDB allows exactly one connection per process and isn't safe to call
 concurrently. The long-lived `maple start` process owns the connection, and
@@ -280,7 +314,7 @@ killed with `kill -9` leaves its temp directory behind, and the next
 ### Vite dev servers
 
 `mapleLocal()` in `@maple-dev/vite` (`packages/vite/src/local.ts`) runs
-`maple start --offline` beside `vite dev`, one server per project: the store is
+`maple start` beside `vite dev`, one server per project: the store is
 `<root>/.maple/local/data` (or `--in-memory` with `mode: "memory"`) and the
 port is derived from the store path, falling back to any free port. Its output
 goes to the store's `maple.log`, not a pipe, so a server still checkpointing
@@ -567,80 +601,59 @@ server last accepted a non-empty OTLP batch of any signal and `lastDeleteAtMs`
 is when a `maple delete` last ran (absent on older binaries). The CLI probe and the UI's
 connection pill use it; `/health` still answers `OK` for shell probes.
 
-Browser requests to `/local/*` are accepted only from the same origin, the
-hosted UI origin (none without `--hosted-ui`), the local-ui Vite dev origin
-(`127.0.0.1`/`localhost`/`[::1]` on port 4319), and any origin listed in
-`MAPLE_LOCAL_ALLOWED_ORIGINS` (comma separated). `/v1/*` also accepts loopback
-pages so browser SDKs can export. The Host check against DNS rebinding applies
-to every route. A request with no `Origin` (the CLI, scripts, a page load) to
-anything but `/v1/*` and `/health` must name a loopback or advertised host in
-`Host` (any host once an access token is set), else 403.
+Browser requests to `/local/*` are accepted only from the same origin and any
+origin listed in `MAPLE_LOCAL_ALLOWED_ORIGINS` (comma separated). `/v1/*` also
+accepts loopback pages so browser SDKs can export. The Host check against DNS
+rebinding applies to every route. A request with no `Origin` (the CLI, scripts,
+a page load) to anything but `/v1/*` and `/health` must name a loopback or
+advertised host in `Host` (any host once an access token is set), else 403.
 
 ## Where the UI comes from
 
-The dashboard SPA is a single build served two ways, and it decides which
-`/local/query` base URL to use from `window.location` (`localApiBase()` in
-[apps/local-ui/src/lib/constants.ts](../apps/local-ui/src/lib/constants.ts)):
+`maple start` serves the self-hosted build of `apps/web` from the same origin as
+ingest and the API. That means the dashboard needs no CORS exception, Private
+Network Access permission, cloud control plane, or internet connection. The
+build is embedded in the binary as a compressed asset pack; in a source checkout
+the server can fall back to `apps/web/dist` for development.
 
-- **`--hosted-ui`: `local.maple.dev`.** `maple start --hosted-ui` points you at the SPA deployed to
-  `local.maple.dev` (a Cloudflare Worker, `apps/local-ui/src/worker.ts`, declared
-  in the root `alchemy.run.ts`). This decouples UI updates from binary releases:
-  a UI fix ships with a deploy, not a new binary. Because that page is a _public_ origin, its queries to
-  `http://127.0.0.1:<port>/local/query` are a **public → loopback** request, which
-  trips the browser's **Private Network Access** gate. The server answers the
-  preflight with `Access-Control-Allow-Private-Network: true` only when the
-  request origin exactly matches `MAPLE_LOCAL_UI_URL`; other cross-origin and
-  unadvertised same-origin browser requests are rejected (see the origin list
-  under [the `/local/query` contract](#the-localquery-contract)). Recent Chrome may
-  still show a one-time "wants to access devices on your local network" prompt;
-  Safari/Firefox differ. The banner encodes the bound port as `?port=` and adds
-  `maple-local-api=loopback`, so custom hosted UI origins use the same routing.
-- **Default (and dev): same origin.** The binary serves the bundled SPA from
-  its selected bind address, so queries are same-origin even through a LAN
-  hostname or reverse proxy: no CORS, no Private Network Access, no
-  permission prompt, and it works with no internet. In dev the Vite server proxies
-  `/local/*` and `/v1/*` to the binary, which keeps the same same-origin path.
+The web build uses the existing self-hosted auth mode. On loopback without a
+configured access token, the server marks the document as a local bootstrap and
+the sign-in page uses the public loopback-only root password automatically.
+Off loopback, `MAPLE_LOCAL_ACCESS_TOKEN` is required and is the password the
+single root user enters. API data remains bearer-token guarded either way.
 
-Because the remote UI auto-updates independently of the binary, keep the
-`/local/query` contract and the local chDB schema
-([packages/local-server/src/schema/local-schema.sql](../packages/local-server/src/schema/local-schema.sql))
-backward compatible. A newer UI may run against an older binary.
+The retired `apps/local-ui` SPA is not the local dashboard anymore. The
+`--hosted-ui` and `--offline` flags remain parseable so older scripts do not
+break, but they no longer select a second UI.
 
-`MAPLE_LOCAL_UI_URL` overrides the default UI origin (e.g. point a binary at a
-locally served build for testing). The startup link marks that custom origin as
-a hosted loopback client.
+The Alchemy development sidecar is an ingest/query backend only. It no longer
+links to the retired hosted reduced dashboard; use `maple start` for the full
+local product UI.
 
-`MAPLE_LOCAL_BIND_HOST` sets the `maple start` listening address and defaults to
-`127.0.0.1`; the `--host` flag overrides it for one invocation.
-`MAPLE_LOCAL_ADVERTISE_HOST` (or `--advertise-host`) controls the client-facing
-URL printed for wildcard binds. If omitted, wildcard IPv4/IPv6 binds advertise
-their matching loopback address instead of the unusable `0.0.0.0` or `::`.
+### Local-only query access
 
-### Pages shared with the dashboard
-
-A telemetry page both apps show is one component in `packages/views` that reads through a
-source service: the dashboard implements it over the API, Maple Local over `/local/query` with
-the same `@maple/query-engine` builders. The logs page is `@maple/views/logs/explorer` on
-`LogSource` (`apps/local-ui/src/data/log-explorer-reads.ts` is Local's half, and
-`apps/cli/test/local-log-explorer.test.ts` runs its reads on chDB). A feature only one backend
-has is an optional source method: Local mines log patterns in the browser, so its source has
-`logPatterns` and the page shows a Patterns mode; the dashboard's source does not, so it hides it.
+The same embedded warehouse is available through `/local/query` and the CLI.
+That endpoint is for Maple's local query commands and diagnostics; product
+pages use the real in-process API services instead of a reduced parallel UI.
 
 ## Dev workflow
 
-No Rust toolchain needed. Run the server and the SPA dev server in two terminals:
+No Rust toolchain needed. Build the dashboard once, then run the same local
+server the binary uses:
 
 ```bash
-# Terminal 1: the server (OTLP ingest + query API + chDB) on :4318.
+# Terminal 1: build the full self-hosted dashboard into apps/web/dist.
+VITE_MAPLE_AUTH_MODE=self_hosted bun --filter @maple/web build
+
+# Terminal 2: the server (OTLP ingest + API + embedded stores) on :4318.
 # Needs libchdb: set MAPLE_LIBCHDB, or keep libchdb.so in ~/.maple/bin.
 bun run apps/cli/src/bin.ts start
-
-# Terminal 2: the Vite SPA dev server on :4319, proxying /local and /v1 → :4318
-bun --filter @maple/local-ui dev
 ```
 
-Open <http://127.0.0.1:4319>. Vite proxies `/local/*` and `/v1/*` to the server
-(override the target with `MAPLE_LOCAL_URL`).
+Open <http://127.0.0.1:4318>. In a source checkout the server serves
+`apps/web/dist` from disk; the release binary uses its embedded compressed asset
+pack instead. For dashboard iteration, rebuild or run the Vite build in watch
+mode and keep the server on the same origin.
 
 Query from the CLI against the same server:
 
@@ -706,22 +719,22 @@ and the CLI decodes each answer with the tool's published output schema
 `apps/cli/src/core/operations.ts`; the v2 implementations are in
 `core/remote-ops.ts`, the MCP ones in `core/remote-mcp-ops.ts`.
 
-| Command                             | Remote surface                                                        |
-| ----------------------------------- | --------------------------------------------------------------------- |
-| `maple errors`                      | `find_errors`                                                         |
-| `maple error <fp>`                  | `error_detail` (raw error events, as local mode reads them)           |
-| `maple diagnose`                    | `diagnose_service`                                                    |
-| `maple slow-traces`                 | `find_slow_traces`                                                    |
-| `maple top-ops`                     | `get_service_top_operations`                                          |
-| `maple compare`                     | `compare_periods`                                                     |
-| `maple attributes keys` / `values`  | `explore_attributes`                                                  |
-| `maple traces --span-name/--attr`   | `search_traces` (`--offset` alone stays on `/v2/traces/search`)       |
-| `maple logs --offset`               | `search_logs`                                                         |
-| `maple log-patterns`                | `mine_log_patterns` (10k-log sample)                                  |
-| `maple query "<sql>"`               | `run_sql`                                                             |
-| `maple span <trace> <span>`         | `inspect_span`                                                        |
-| `maple tables`                      | `describe_warehouse_tables`                                           |
-| `maple freshness`                   | `ingest_freshness`                                                    |
+| Command                            | Remote surface                                                  |
+| ---------------------------------- | --------------------------------------------------------------- |
+| `maple errors`                     | `find_errors`                                                   |
+| `maple error <fp>`                 | `error_detail` (raw error events, as local mode reads them)     |
+| `maple diagnose`                   | `diagnose_service`                                              |
+| `maple slow-traces`                | `find_slow_traces`                                              |
+| `maple top-ops`                    | `get_service_top_operations`                                    |
+| `maple compare`                    | `compare_periods`                                               |
+| `maple attributes keys` / `values` | `explore_attributes`                                            |
+| `maple traces --span-name/--attr`  | `search_traces` (`--offset` alone stays on `/v2/traces/search`) |
+| `maple logs --offset`              | `search_logs`                                                   |
+| `maple log-patterns`               | `mine_log_patterns` (10k-log sample)                            |
+| `maple query "<sql>"`              | `run_sql`                                                       |
+| `maple span <trace> <span>`        | `inspect_span`                                                  |
+| `maple tables`                     | `describe_warehouse_tables`                                     |
+| `maple freshness`                  | `ingest_freshness`                                              |
 
 This replaced a generic `POST /api/tinybird/query` endpoint that let the client
 name a pipe and have the server compile it. That endpoint is retired. A pipe
@@ -788,7 +801,7 @@ Upstream maintainers must set it before merging the gate to keep releases runnin
 per-platform by `.github/workflows/local-binary-release.yml`):
 
 ```
-maple        # single Bun-compiled binary: CLI + ingest/query server + embedded SPA
+maple        # single Bun-compiled binary: CLI + ingest/query server + full embedded dashboard
 libchdb.so   # the chDB engine (~320 MB), downloaded from chdb-io/chdb-core releases
 ```
 
@@ -796,13 +809,13 @@ The build:
 
 1. builds the workspace packages consumed through gitignored `dist/` paths;
 2. builds the SPA;
-3. inlines `apps/local-ui/dist` into `packages/local-server/src/ui-embed.gen.ts`, so
-   `bun build --compile` bakes it into the binary as the default UI
-   (`--hosted-ui` points at `local.maple.dev` instead);
+3. builds the self-hosted `apps/web` SPA and inlines it as a compressed asset
+   pack in `packages/local-server/src/ui-pack.gen.ts`, so `bun build --compile`
+   bakes the full dashboard into the binary;
 4. compiles `apps/cli`;
 5. downloads the pinned `libchdb` (`LIBCHDB_VERSION`, defaulting to the release in
    `packages/local-server/libchdb.json`; sha256-verified against the same manifest) beside the binary;
-6. restores the committed `ui-embed.gen.ts` stub.
+6. restores the committed generated-pack stubs.
 
 At runtime `maple` `dlopen`s the sibling `libchdb`, resolved relative to its own
 path. Keep both files in the same directory. No `LD_LIBRARY_PATH` or rpath
@@ -823,7 +836,7 @@ MAPLE_TARGET=linux-arm64 scripts/build-local-binary.sh   # cross-compile (linux-
   so a multi-arch build needs no emulation. `HOME=/data` puts the store, sidecars
   and config on the volume, so CLI defaults work under `docker exec`.
 - `entrypoint.sh` refuses `start` without `MAPLE_LOCAL_INGEST_KEY` and
-  `MAPLE_LOCAL_ACCESS_TOKEN`, binds `0.0.0.0:${PORT:-4318}` with `--offline`,
+  `MAPLE_LOCAL_ACCESS_TOKEN`, binds `0.0.0.0:${PORT:-4318}`,
   chowns a root-owned `/data` and drops to uid 10001 with `setpriv`. Its dirty-store
   policy is `restore-checkpoint` once a checkpoint exists and `wipe` before that,
   so a container killed before its first checkpoint starts instead of crash-looping.
@@ -852,7 +865,7 @@ apps/cli/docker/build-image.sh maple-local:dev && apps/cli/docker/image-smoke.sh
 `flake.nix` packages the released bundle (`nix/package.nix`, pinned by
 `nix/release.json`) and exports `nixosModules.maple` (`nix/module.nix`), the
 systemd counterpart of the container entrypoint: a static `maple` user,
-secrets from files via `LoadCredential`, `HOME=/var/lib/maple`, `--offline`, the same dirty-store
+secrets from files via `LoadCredential`, `HOME=/var/lib/maple`, the same dirty-store
 policy and `RestartPreventExitStatus=78`. The package wraps `maple` with
 `MAPLE_NO_UPDATE_CHECK=1` and refuses `maple update`;
 autoPatchelf keeps Bun's appended payload intact, but stripping would not, so

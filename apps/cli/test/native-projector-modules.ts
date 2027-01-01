@@ -113,7 +113,10 @@ const request = async (path: string, body?: unknown) => {
 			"content-type": "application/json",
 			"x-maple-maintenance-token": Str.trim(readFileSync(`${data}.maintenance-token`, "utf8")),
 		},
-		body: Option.getOrUndefined(Option.map(Option.fromUndefinedOr(body), JSON.stringify)),
+		...Option.match(Option.fromUndefinedOr(body), {
+			onNone: () => undefined,
+			onSome: (value) => ({ body: JSON.stringify(value) }),
+		}),
 		signal: AbortSignal.timeout(10_000),
 	})
 	ok(response.ok, `${path}: HTTP ${response.status}: ${await response.clone().text()}`)

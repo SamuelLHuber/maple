@@ -130,12 +130,13 @@ jobs:
                         - '{apps,packages}/*/src/kit/**'
                         - 'scripts/gen-ui-kit-index.ts'
                       # Non-workspace files that affect the native local bundle; the workspace
-                      # closure of `@maple/cli` + `@maple/local-ui` is computed by `plan-tests.ts`
+                      # closure of `@maple/cli` is computed by `plan-tests.ts`
                       # so backend/db/web edits no longer trigger the 14-minute native job.
                       cli:
                         - *base
                         - 'scripts/build-local-binary.sh'
-                        - 'scripts/gen-ui-embed.ts'
+                        - 'scripts/gen-ui-pack.ts'
+                        - 'scripts/gen-migration-pack.ts'
                       # The PromQL chDB reference suite (~6m single-threaded, sharded across 4
                       # processes in CI) only needs to run when PromQL, query-engine, or local
                       # warehouse paths change.
@@ -156,9 +157,9 @@ jobs:
                         - *base
                         - 'apps/cli/**'
                         - 'packages/local-server/**'
-                        - 'apps/local-ui/**'
                         - 'scripts/build-local-binary.sh'
-                        - 'scripts/gen-ui-embed.ts'
+                        - 'scripts/gen-ui-pack.ts'
+                        - 'scripts/gen-migration-pack.ts'
                       # Query definitions, the warehouse schema and the migrations the
                       # e2e job replays: without them a schema change skips the only
                       # job that runs it against a real ClickHouse.
@@ -364,7 +365,7 @@ jobs:
                   bun turbo build --filter=@maple-dev/alchemy
                   --filter=@maple-dev/browser
                   --filter=@maple-dev/effect-sdk --filter=@maple/landing
-                  --filter=@maple/local-ui --concurrency=3
+                  --concurrency=3
 
             # Read-only over the build above: nothing here may run turbo with its
             # dependency graph, or a cache restore rewrites dist/ under the others.

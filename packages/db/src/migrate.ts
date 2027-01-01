@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url"
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient"
 import type { PGlite } from "@electric-sql/pglite"
 import * as Migrate from "@maple-dev/effect-orm/migrate"
-import { Effect, Layer, Array as Arr, Record as Rec } from "effect"
+import { readEmbeddedMigrationSql } from "./migration-pack"
+import { Effect, Layer, Array as Arr, Record as Rec, String as Str } from "effect"
 
 // The folder keeps drizzle-kit's layout, `<timestamp>_<name>/migration.sql`: the deploy
 // (alchemy) applies exactly those files. Migrations from the effect-orm baseline on are
@@ -31,8 +32,22 @@ export const listBundledMigrations = (): ReadonlyArray<{
  * The bundled migration SQL records without reading `snapshot.json`.
  * Used for applying and baselining migrations, where only SQL + folder-name order are needed.
  */
-export const bundledSqlMigrations = Effect.suspend(() =>
-	Migrate.fromRecord(
+export const bundledSqlMigrations = Effect.suspend(() => {
+	const embedded = readEmbeddedMigrationSql()
+	if (embedded !== undefined) {
+		return Migrate.fromRecord(
+			Rec.fromEntries(
+				Arr.map(
+					Rec.toEntries(embedded).sort(([a], [b]) => Str.localeCompare(b)(a)),
+					([name, migration]): [string, Migrate.MigrationInput] => [
+						name,
+						{ migration, kind: "sql" },
+					],
+				),
+			),
+		)
+	}
+	return Migrate.fromRecord(
 		Rec.fromEntries(
 			Arr.map(listBundledMigrations(), ({ name, sqlPath }): [string, Migrate.MigrationInput] => [
 				name,
@@ -42,8 +57,8 @@ export const bundledSqlMigrations = Effect.suspend(() =>
 				},
 			]),
 		),
-	),
-)
+	)
+})
 
 /** The bundled migrations with snapshots attached, for schema analysis (`Kit.analyze`). */
 export const bundledMigrations = Effect.suspend(() =>
@@ -93,10 +108,17 @@ let cachedMigrationsSql: string | undefined
  */
 export const readBundledMigrationsSql = (): string => {
 	if (cachedMigrationsSql !== undefined) return cachedMigrationsSql
-	const sql = Arr.join(
-		Arr.map(listBundledMigrations(), ({ sqlPath }) => readFileSync(sqlPath, "utf8")),
-		"\n",
-	)
+	const embedded = readEmbeddedMigrationSql()
+	const sql =
+		embedded === undefined
+			? Arr.join(
+					Arr.map(listBundledMigrations(), ({ sqlPath }) => readFileSync(sqlPath, "utf8")),
+					"\n",
+				)
+			: Arr.join(
+					Arr.map(Arr.sort(Rec.keys(embedded), Str.Order), (name) => embedded[name] ?? ""),
+					"\n",
+				)
 	cachedMigrationsSql = sql
 	return sql
 }

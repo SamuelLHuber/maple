@@ -1,14 +1,12 @@
-// Resolves bundled SPA assets for the local server. Two sources, in order:
-//   1. `embeddedAssets` — baked into the `maple` binary at build time (compiled).
-//   2. apps/local-ui/dist on disk — the dev fallback (`bun run … start`).
-// Returns `undefined` when no SPA is available (API-only mode).
+// Resolves the compiled embedded apps/web pack first, then apps/web/dist in dev.
+// Undefined means API-only mode.
 
 import { Effect, Array as Arr, String as Str } from "effect"
 import { FileSystem } from "effect/FileSystem"
 import { join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { AssetResolver } from "./serve"
-import { embeddedAssets } from "./ui-embed.gen"
+import { readEmbeddedUiPack } from "./ui-pack"
 
 const MIME: Record<string, string> = {
 	html: "text/html",
@@ -38,24 +36,21 @@ const mimeFor = (path: string): string =>
  * Build an `AssetResolver`, or `undefined` when no SPA is available.
  *
  * The resolver itself must be synchronous (it is called from the `Bun.serve`
- * fetch handler), so the dev fallback reads `apps/local-ui/dist` into memory
+ * fetch handler), so the dev fallback reads `apps/web/dist` into memory
  * once at startup rather than touching disk per request. (Trade-off: rebuilt
  * dev assets require a server restart to be picked up — fine for a dev-only
  * fallback. The compiled binary uses `embeddedAssets` and never reads disk.)
  */
 export const resolveUiAssets: Effect.Effect<AssetResolver | undefined, never, FileSystem> = Effect.gen(
 	function* () {
-		if (embeddedAssets) {
-			const assets = embeddedAssets
-			return (path) => {
-				const hit = assets.get(path)
-				return hit ? { body: hit.data, contentType: hit.contentType } : undefined
-			}
+		const embeddedAssets = readEmbeddedUiPack()
+		if (embeddedAssets.size > 0) {
+			return (path) => embeddedAssets.get(path)
 		}
 
-		// Dev: preload apps/local-ui/dist if it has been built.
+		// Dev: preload apps/web/dist if it has been built.
 		const fs = yield* FileSystem
-		const distDir = fileURLToPath(new URL("../../../apps/local-ui/dist/", import.meta.url))
+		const distDir = fileURLToPath(new URL("../../../apps/web/dist/", import.meta.url))
 		if (!(yield* fs.exists(distDir).pipe(Effect.orElseSucceed(() => false)))) return undefined
 
 		const entries = yield* fs

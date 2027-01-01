@@ -3,7 +3,7 @@ import MagicString from "magic-string"
 import { parseSync, Visitor } from "oxc-parser"
 import { styleSites } from "./oxlint-plugins/style-sites.mjs"
 
-const workspace = /(?:^|\/)((?:apps\/(?:web|local-ui)|packages\/(?:views|ui))\/src\/.+\.ts)$/
+const workspace = /(?:^|\/)((?:apps\/web|packages\/(?:views|ui))\/src\/.+\.ts)$/
 
 // Run before TypeScript is stripped, so diagnostics and source maps point at the view.
 export function uiRuntimeChecks({ test = false } = {}) {

@@ -129,6 +129,7 @@
         "@alchemy.run/cloudflare": "catalog:alchemy",
         "@distilled.cloud/clerk": "1.0.0-rc.23",
         "@effect/platform-cloudflare": "catalog:effect",
+        "@electric-sql/pglite": "^0.6.3",
         "@maple-dev/effect-orm": "2.0.0",
         "@maple/ai-model-catalog": "workspace:*",
         "@maple/backend-alerting": "workspace:*",
@@ -154,6 +155,7 @@
         "@maple/promql": "workspace:*",
         "@maple/query-engine": "workspace:*",
         "@maple/query-engine-integrations": "workspace:*",
+        "@maple/status": "workspace:*",
         "@maple/strings": "workspace:*",
         "@maple/widgets": "workspace:*",
         "alchemy": "catalog:alchemy",
@@ -217,6 +219,7 @@
       "dependencies": {
         "@effect/platform-bun": "catalog:effect",
         "@maple-dev/effect-sdk": "workspace:*",
+        "@maple/api": "workspace:*",
         "@maple/domain": "workspace:*",
         "@maple/eventing-core": "workspace:*",
         "@maple/local-server": "workspace:*",
@@ -228,6 +231,7 @@
         "effect": "catalog:effect",
       },
       "devDependencies": {
+        "@cloudflare/workers-types": "catalog:alchemy",
         "@effect/vitest": "catalog:effect",
         "@maple/oracle": "workspace:*",
         "@maple/query-engine-integrations": "workspace:*",
@@ -299,29 +303,6 @@
         "typescript": "catalog:tooling",
         "vitest": "catalog:",
         "woff2-encoder": "^2.0.0",
-      },
-    },
-    "apps/local-ui": {
-      "name": "@maple/local-ui",
-      "dependencies": {
-        "@alchemy.run/cloudflare": "catalog:alchemy",
-        "@fontsource-variable/geist": "^5.3.1",
-        "@fontsource-variable/geist-mono": "^5.3.1",
-        "@maple/domain": "workspace:*",
-        "@maple/infra": "workspace:*",
-        "@maple/query-client": "workspace:*",
-        "@maple/query-engine": "workspace:*",
-        "@maple/ui": "workspace:*",
-        "@maple/views": "workspace:*",
-        "effect": "catalog:effect",
-      },
-      "devDependencies": {
-        "@tailwindcss/vite": "catalog:tailwind",
-        "@types/node": "catalog:tooling",
-        "tailwindcss": "catalog:tailwind",
-        "typescript": "catalog:tooling",
-        "vite": "catalog:",
-        "vitest": "catalog:",
       },
     },
     "apps/org-eraser": {
@@ -2191,8 +2172,6 @@
     "@maple/landing": ["@maple/landing@workspace:apps/landing"],
 
     "@maple/local-server": ["@maple/local-server@workspace:packages/local-server"],
-
-    "@maple/local-ui": ["@maple/local-ui@workspace:apps/local-ui"],
 
     "@maple/lockfiles": ["@maple/lockfiles@workspace:lib/lockfiles"],
 

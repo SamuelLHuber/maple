@@ -71,7 +71,7 @@ export const GET: APIRoute = async ({ site }) => {
 			Arr.join(
 				[
 					"- **No account, ever.** No sign-up, login, license key, or trial. `maple start` is the whole onboarding.",
-					"- **Telemetry stays on loopback.** Ingest, storage, every query, and the bundled dashboard all run on 127.0.0.1 by default. Pass `--hosted-ui` if you want the auto-updating dashboard from local.maple.dev instead; it still only talks back to your local server.",
+					"- **Telemetry stays on loopback.** Ingest, storage, every query, and the bundled dashboard all run on 127.0.0.1 by default.",
 					"- **Works with no internet.** By default everything, including the dashboard, is served out of the binary on localhost. The CLI reports its own usage and errors unless you set `MAPLE_TELEMETRY=off`, and checks for a newer release once a day. Homebrew installs skip the check, and `MAPLE_NO_UPDATE_CHECK=1` disables it.",
 					"- **You own the files.** Everything lives under `~/.maple`. `maple archive` seals a day into Parquet queryable with DuckDB; uninstalling leaves the data directory in place.",
 					"- **Source-available.** The whole platform is on GitHub under the Functional Source License, converting to Apache 2.0.",
@@ -101,11 +101,11 @@ export const GET: APIRoute = async ({ site }) => {
 			"### Do I need a Maple account?",
 			"No. Nothing in Maple Local asks you to create one, now or later.",
 			"### Does any telemetry leave my machine?",
-			"No. Ingest, storage, queries, and the bundled dashboard all run on 127.0.0.1 by default. Passing `--hosted-ui` loads the dashboard page from local.maple.dev, which still only ever talks to your local server.",
+			"No. Ingest, storage, queries, and the bundled dashboard all run on 127.0.0.1 by default.",
 			"### What does it replace?",
 			"The docker compose stack used for local telemetry: an OpenTelemetry Collector, Jaeger, Prometheus, Loki, and Grafana.",
 			"### How is it different from the hosted Maple service?",
-			"Same engine and views, no account and no cloud. The hosted service adds multi-user access, alerting, retention at scale, and an MCP server for agents. Maple Local is complete on its own; the same CLI can talk to a hosted workspace with `maple auth login`, but nothing requires it.",
+			"Same engine and views, no account and no cloud. The hosted service adds multi-user access, managed retention at scale, cloud integrations, and an MCP server for agents. Maple Local is complete on its own; the same CLI can talk to a hosted workspace with `maple auth login`, but nothing requires it.",
 			"### What does it cost?",
 			"Nothing. There is no paid tier of Maple Local and no usage limit.",
 

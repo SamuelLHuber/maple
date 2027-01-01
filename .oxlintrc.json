@@ -114,12 +114,7 @@
 		},
 		// The dashboard's design rules (docs/design-rules.md), on the apps and their kit.
 		{
-			"files": [
-				"apps/web/src/**",
-				"apps/local-ui/src/**",
-				"packages/views/src/**",
-				"packages/ui/src/**"
-			],
+			"files": ["apps/web/src/**", "packages/views/src/**", "packages/ui/src/**"],
 			"rules": {
 				"maple/couldnt-copy": "error",
 				"maple/defect-not-loading": "error",
@@ -163,7 +158,7 @@
 		// Build from the kit (docs/design-rules.md): pages compose packages/views/src/kit and each app's src/kit.
 		// Existing sites are ratcheted per file by scripts/oxlint-plugins/ui-kit-baseline.json.
 		{
-			"files": ["apps/web/src/**", "apps/local-ui/src/**", "packages/views/src/**"],
+			"files": ["apps/web/src/**", "packages/views/src/**"],
 			"rules": {
 				"maple/no-clickable-div": "error",
 				"maple/no-kit-styles-in-pages": "error",
@@ -205,7 +200,6 @@
 				"packages/views/src/kit/**",
 				"packages/views/src/testing/**",
 				"apps/web/src/kit/**",
-				"apps/local-ui/src/kit/**",
 				"apps/web/src/lab/**",
 				"**/*.test.ts"
 			],
@@ -622,8 +616,7 @@
 			"files": [
 				"apps/web/**/*.{ts,tsx}",
 				"packages/views/**/*.{ts,tsx}",
-				"packages/web-data/**/*.{ts,tsx}",
-				"apps/local-ui/**/*.{ts,tsx}"
+				"packages/web-data/**/*.{ts,tsx}"
 			],
 			"rules": {
 				"no-restricted-imports": [
@@ -647,7 +640,7 @@
 		// Code views highlight through lib/highlight, whose output falls back to plain text past the
 		// display cap; a span per token of a megabyte log body froze the log sheet.
 		{
-			"files": ["apps/web/src/**/*.ts", "packages/views/src/**/*.ts", "apps/local-ui/src/**/*.ts"],
+			"files": ["apps/web/src/**/*.ts", "packages/views/src/**/*.ts"],
 			"excludeFiles": ["packages/views/src/lib/highlight.ts"],
 			"rules": {
 				"no-restricted-imports": [

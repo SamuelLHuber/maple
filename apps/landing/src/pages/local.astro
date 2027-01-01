@@ -78,7 +78,7 @@ const faqs = [
     },
     {
         question: "Does any of my telemetry leave my machine?",
-        answer: "No. Ingest, storage, every query, and the bundled dashboard all run on 127.0.0.1 by default. If you opt into `--hosted-ui`, the dashboard page loads from local.maple.dev, but it only ever talks back to your local server; your data is never sent there. The CLI does report its own usage and errors to Maple, including the text of queries you run through it. Set `MAPLE_TELEMETRY=off` to turn that off.",
+        answer: "No. Ingest, storage, every query, and the bundled dashboard all run on 127.0.0.1 by default. The CLI does report its own usage and errors to Maple, including the text of queries you run through it. Set `MAPLE_TELEMETRY=off` to turn that off.",
     },
     {
         question: "Does it work without an internet connection?",
@@ -90,7 +90,7 @@ const faqs = [
     },
     {
         question: "How is it different from the hosted Maple service?",
-        answer: "It runs the same engine and views, without an account or the cloud. The hosted service adds what a team needs in production: multi-user access, alerting, retention at scale, and an MCP server for agents. Maple Local is complete on its own; the same CLI can talk to a hosted workspace if you ever want it to, but nothing requires it.",
+        answer: "It runs the same engine and views, without an account or the cloud. The hosted service adds what a team needs in production: multi-user access, managed retention at scale, cloud integrations, and an MCP server for agents. Maple Local is complete on its own; the same CLI can talk to a hosted workspace if you ever want it to, but nothing requires it.",
     },
     {
         question: "Is it open source, and what does it cost?",

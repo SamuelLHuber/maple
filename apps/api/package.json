@@ -2,6 +2,9 @@
 	"name": "@maple/api",
 	"private": true,
 	"type": "module",
+	"exports": {
+		"./local-composition": "./src/runtime/local-composition.ts"
+	},
 	"scripts": {
 		"db:generate": "bun run --cwd ../../packages/db db:generate",
 		"test": "vitest run",
@@ -21,6 +24,7 @@
 		"@alchemy.run/cloudflare": "catalog:alchemy",
 		"@distilled.cloud/clerk": "1.0.0-rc.23",
 		"@effect/platform-cloudflare": "catalog:effect",
+		"@electric-sql/pglite": "^0.6.3",
 		"@maple-dev/effect-orm": "2.0.0",
 		"@maple/ai-model-catalog": "workspace:*",
 		"@maple/backend-alerting": "workspace:*",
@@ -46,6 +50,7 @@
 		"@maple/promql": "workspace:*",
 		"@maple/query-engine": "workspace:*",
 		"@maple/query-engine-integrations": "workspace:*",
+		"@maple/status": "workspace:*",
 		"@maple/strings": "workspace:*",
 		"@maple/widgets": "workspace:*",
 		"alchemy": "catalog:alchemy",

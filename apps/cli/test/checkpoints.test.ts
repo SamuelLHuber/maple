@@ -895,6 +895,42 @@ describe("live-store reset safety", () => {
 		})
 	})
 
+	it("preserves full-local product state outside the chDB reset contract", async () => {
+		await withDataDir(async (dataDir) => {
+			mkdirSync(join(dataDir, "store"), { recursive: true })
+			writeFileSync(join(dataDir, "store", "remove.bin"), "live")
+			for (const directory of ["control-plane", "object-store", "status-pages"]) {
+				mkdirSync(join(dataDir, directory), { recursive: true })
+				writeFileSync(join(dataDir, directory, "keep.txt"), "product")
+			}
+			for (const file of [
+				"control-plane-secret",
+				"credential-lookup-secret",
+				"internal-service-token",
+				"session-signing-secret",
+				"share-token-hmac-secret",
+			]) {
+				writeFileSync(join(dataDir, file), "secret")
+			}
+
+			await Effect.runPromise(resetLiveStorePreservingCheckpoints(dataDir))
+
+			ok(!existsSync(join(dataDir, "store")))
+			for (const directory of ["control-plane", "object-store", "status-pages"]) {
+				strictEqual(readFileSync(join(dataDir, directory, "keep.txt"), "utf8"), "product")
+			}
+			for (const file of [
+				"control-plane-secret",
+				"credential-lookup-secret",
+				"internal-service-token",
+				"session-signing-secret",
+				"share-token-hmac-secret",
+			]) {
+				strictEqual(readFileSync(join(dataDir, file), "utf8"), "secret")
+			}
+		})
+	})
+
 	it("preserves and reports unknown data-directory entries before any deletion", async () => {
 		await withDataDir(async (dataDir) => {
 			mkdirSync(join(dataDir, "store"), { recursive: true })
@@ -1034,6 +1070,9 @@ describe("live restore transaction reconciliation", () => {
 			const quarantineId = newCheckpointQuarantineId()
 			const quarantine = restoreQuarantinePath(dataDir, operationId, quarantineId)
 			writeFileSync(join(dataDir, "old-live"), "old")
+			mkdirSync(join(dataDir, "control-plane"), { recursive: true })
+			writeFileSync(join(dataDir, "control-plane", "keep.txt"), "product")
+			writeFileSync(join(dataDir, "session-signing-secret"), "secret")
 			writeFileSync(storeOpenMarkerPath(dataDir), "999\n")
 			writeRestoreReady(dataDir, operationId, checkpointId)
 			writeFileSync(join(restoreDataPath(dataDir, operationId), "new-live"), "new")
@@ -1042,7 +1081,11 @@ describe("live restore transaction reconciliation", () => {
 			await Effect.runPromise(reconcileCheckpointRecovery(dataDir))
 
 			ok(existsSync(join(dataDir, "new-live")))
+			strictEqual(readFileSync(join(dataDir, "control-plane", "keep.txt"), "utf8"), "product")
+			strictEqual(readFileSync(join(dataDir, "session-signing-secret"), "utf8"), "secret")
 			ok(existsSync(join(quarantine, "old-live")))
+			ok(!existsSync(join(quarantine, "control-plane")))
+			ok(!existsSync(join(quarantine, "session-signing-secret")))
 			ok(existsSync(storeMarkerPath(dataDir)))
 			ok(!existsSync(storeOpenMarkerPath(dataDir)))
 			ok(!existsSync(restoreTransactionPath(dataDir)))

@@ -7,8 +7,8 @@
 		"noImplicitOverride": true,
 		"target": "ES2022",
 		"module": "ESNext",
-		"lib": ["ES2022"],
-		"types": ["bun", "node"],
+		"lib": ["ES2023", "DOM", "DOM.Iterable"],
+		"types": ["bun", "node", "@cloudflare/workers-types"],
 		"moduleResolution": "bundler",
 		"resolveJsonModule": true,
 		"allowImportingTsExtensions": true,
@@ -19,6 +19,8 @@
 		"noFallthroughCasesInSwitch": true,
 		"noUncheckedSideEffectImports": true,
 		"paths": {
+			"@/routes/*": ["../api/src/routes/*"],
+			"@/services/*": ["../api/src/services/*"],
 			"@/*": ["./src/*"]
 		},
 		"plugins": [

@@ -8,8 +8,6 @@ export {
 	canonicalUrlHostname,
 	connectionHostForBindHost,
 	defaultLocalUrl,
-	hostedDashboardUrl,
-	hostedUiOrigin,
 	resolveAdvertiseHost,
 	resolveBindHost,
 	serverProbeUrl,
@@ -64,7 +62,6 @@ export interface DetachedChildArgs {
 	readonly advertiseHost: string
 	readonly port: number
 	readonly dataDir: string
-	readonly offline: boolean
 	readonly chdbConfigFile: string | undefined
 	readonly onDirtyStore: DirtyStorePolicy
 	readonly minimumRawTelemetryRetentionDays: number | undefined
@@ -100,7 +97,6 @@ export const buildDetachedChildArgs = (options: DetachedChildArgs): string[] => 
 			? ["--minimum-raw-telemetry-retention-days", String(options.minimumRawTelemetryRetentionDays)]
 			: []),
 		...(options.reset ? ["--reset"] : []),
-		...(options.offline ? ["--offline"] : ["--hosted-ui"]),
 		...Arr.flatMap(options.projectorModules ?? [], (path) => ["--projector-module", path]),
 	]
 }

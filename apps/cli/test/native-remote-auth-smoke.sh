@@ -171,8 +171,22 @@ expect_status 200 -X POST "$BASE/local/query" "${HOST_HEADERS[@]}" -b "$ROOT/coo
 expect_status 403 -X POST "$BASE/local/query" -H "Host: maple.smoke.test" -H "Origin: http://evil.example" \
 	-b "$ROOT/cookies" -H 'content-type: application/json' --data "$(query_body "$COUNT_SQL")"
 expect_status 200 "$BASE/" -H "Host: maple.smoke.test" -b "$ROOT/cookies"
-grep -q '<div id="root">' "$ROOT/body" || fail "signed-in / did not serve the dashboard"
+grep -q '<div id="app">' "$ROOT/body" || fail "signed-in / did not serve the dashboard"
+grep -q '__MAPLE_LOCAL_SERVER__=true' "$ROOT/body" || fail "signed-in / did not mark the embedded local server"
+if grep -q '__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__=true' "$ROOT/body"; then
+	fail "an access-token deployment exposed the passwordless loopback bootstrap"
+fi
 pass "sign-in sets a session that reads data on a platform hostname; other origins stay refused"
+
+expect_status 401 "$BASE/v2/dashboards"
+grep -qx 'sign in required' "$ROOT/body" || fail "embedded API without the outer token did not stop at the outer gate: $(cat "$ROOT/body")"
+api_login_status="$(curl -sS --max-time 10 -o "$ROOT/api-login.json" -w '%{http_code}' -X POST "$BASE/api/auth/login" 	-H "authorization: Bearer $ACCESS_TOKEN" -H 'content-type: application/json' 	--data "$(jq -nc --arg password "$ACCESS_TOKEN" '{password:$password}')")"
+[[ "$api_login_status" == 200 ]] || fail "self-hosted API login through the outer gate failed: $(cat "$ROOT/api-login.json")"
+api_token="$(jq -r '.token' "$ROOT/api-login.json")"
+[[ -n "$api_token" && "$api_token" != null ]] || fail "self-hosted API login returned no token"
+expect_status 401 "$BASE/v2/dashboards" -H "authorization: Bearer $api_token"
+expect_status 200 "$BASE/v2/dashboards" "${HOST_HEADERS[@]}" -b "$ROOT/cookies" -H "authorization: Bearer $api_token"
+pass "private embedded API routes require both outer access and inner self-hosted auth"
 
 # --- The CLI signs its own requests with MAPLE_LOCAL_ACCESS_TOKEN.
 MAPLE_LOCAL_URL="$BASE" "$MAPLE" services --format json >"$ROOT/services.json" 2>"$ROOT/services.err" ||

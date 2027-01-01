@@ -1,15 +1,5 @@
 import { expect, it } from "vitest"
-import {
-	DateTime,
-	ConfigProvider,
-	Effect,
-	Exit,
-	Logger,
-	Option,
-	Scope,
-	Array as Arr,
-	String as Str,
-} from "effect"
+import { DateTime, Effect, Exit, Logger, Option, Scope, Array as Arr, String as Str } from "effect"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -102,16 +92,6 @@ it("scoped local runtime safety", async () => {
 		expect(existsSync(serverPidPath(dataDir))).toBe(false)
 	})
 
-	// refuses an invalid MAPLE_LOCAL_UI_URL before opening the store
-	await withStore(async (dataDir) => {
-		const env = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ MAPLE_LOCAL_UI_URL: "not a url" }))
-		const error = await Effect.runPromise(
-			Effect.scoped(startLocal({ dataDir, port: 0 })).pipe(Effect.flip, Effect.provide(env)),
-		)
-		expect(error._tag).toBe("@maple/local-server/LocalUiUrlError")
-		expect(existsSync(serverPidPath(dataDir))).toBe(false)
-	})
-
 	// refuses an incompatible populated store without loading its native metadata
 	await withStore(async (dataDir) => {
 		writeFileSync(
@@ -175,7 +155,7 @@ it("a store another process already serves", async () => {
 		await withForeignOwner(dataDir, async (owner) => {
 			const server = await Effect.runPromise(Effect.scoped(startLocal({ dataDir })))
 			expect(server.endpoint).toBe("http://127.0.0.1:47123")
-			expect(server.dashboardUrl).toContain("port=47123")
+			expect(server.dashboardUrl).toBeUndefined()
 			expect(server.sharedWith).toBe(owner.pid)
 			// The owner's claim is untouched.
 			expect(readFileSync(serverPidPath(dataDir), "utf8")).toBe(String(owner.pid))

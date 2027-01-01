@@ -47,8 +47,6 @@ export interface MapleDomains {
 	sync?: string
 	/** Self-hosted ElectricSQL (`apps/electric`). Public, but guarded by `ELECTRIC_SECRET`. */
 	electric?: string
-	/** Auto-updating local-mode dashboard SPA (the `maple` binary points users here by default). */
-	local?: string
 	/**
 	 * The chat-bot Worker's webhook host. Must stay stable: chat platforms configure it once and
 	 * every workspace re-approves on change. prd only.
@@ -74,7 +72,6 @@ export const PRD_DOMAINS = {
 	sync: "sync.maple.dev",
 	electric: "electric.maple.dev",
 	landing: "maple.dev",
-	local: "local.maple.dev",
 	chat: "chat.maple.dev",
 	status: "status-pages.maple.dev",
 } satisfies MapleDomains
@@ -82,7 +79,7 @@ export const PRD_DOMAINS = {
 /** An app's US prd origin (`https://ingest.maple.dev`). */
 export const prdOrigin = (app: keyof typeof PRD_DOMAINS): string => `https://${PRD_DOMAINS[app]}`
 
-/** EU hostnames under `eu.maple.dev`. No landing or local-ui (shared apps run in `us` only). */
+/** EU hostnames under `eu.maple.dev`. No landing (shared apps run in `us` only). */
 const PRD_DOMAINS_EU: MapleDomains = {
 	web: "app.eu.maple.dev",
 	api: "api.eu.maple.dev",

@@ -77,7 +77,6 @@ import { createMapleIngest } from "./apps/ingest/alchemy.run.ts"
 import { createShadowWorker } from "./apps/smart-alerts/alchemy.run.ts"
 import { createMapleScraper } from "./apps/scraper/alchemy.run.ts"
 import Landing from "./apps/landing/src/worker.ts"
-import LocalUi from "./apps/local-ui/src/worker.ts"
 import Web from "./apps/web/src/worker.ts"
 import { WEB_SERVICE_NAME } from "./apps/web/src/platform/service-identity.ts"
 import { WEB_SOURCE_MAPS_DIR } from "./apps/web/source-maps-dir.ts"
@@ -560,8 +559,6 @@ export default Alchemy.Stack(
 		const sharedApps = !isDevServer && profile.deploys.sharedApps
 		const landing = sharedApps ? yield* Landing : undefined
 
-		const localUi = sharedApps ? yield* LocalUi : undefined
-
 		// Chat-platform ingress. Its Live layer registers its Durable Object classes.
 		// oxlint-disable-next-line effecttsgo/strict-effect-provide
 		const chatBot = yield* Effect.provide(ChatBot, ChatBotLive)
@@ -587,7 +584,6 @@ export default Alchemy.Stack(
 			electricSyncUrl: urls.electricSync,
 			webUrl: domains.web ? `https://${domains.web}` : "",
 			landingUrl: domains.landing ? `https://${domains.landing}` : "",
-			localUiUrl: domains.local ? `https://${domains.local}` : "",
 		}
 
 		// Plan-time strings only.
@@ -612,7 +608,6 @@ export default Alchemy.Stack(
 			electricSyncWorker: electricSync.workerName,
 			webWorker: web?.workerName,
 			landingWorker: landing?.workerName,
-			localUiWorker: localUi?.workerName,
 			alertingWorker: alerting.workerName,
 			pollersWorker: pollers.workerName,
 			securityAuditWorker: securityAudit.workerName,

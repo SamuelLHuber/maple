@@ -1,7 +1,10 @@
 import { Option, Array as Arr } from "effect"
 import { envUrl } from "./env-url"
+import { isEmbeddedLocalServer } from "./local-server"
 
-export const apiBaseUrl = envUrl(import.meta.env.VITE_API_BASE_URL) ?? "http://127.0.0.1:3472"
+export const apiBaseUrl =
+	envUrl(import.meta.env.VITE_API_BASE_URL) ??
+	(isEmbeddedLocalServer() ? window.location.origin : "http://127.0.0.1:3472")
 
 /** The API's real URL, for what users copy. `apiBaseUrl` can be the same-origin proxy. */
 export const apiPublicUrl = envUrl(import.meta.env.VITE_API_PUBLIC_URL) ?? apiBaseUrl
