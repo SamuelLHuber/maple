@@ -1,7 +1,6 @@
 import { eventTelemetry } from "@maple/infra/worker-telemetry"
 import { Number as Num, Effect, Schema } from "effect"
 import type { DatabaseError } from "@maple/backend-platform/DatabaseLive"
-import type { QueueBatch } from "@maple/backend-platform/queue-batch"
 import { detectedIssueWriter } from "@maple/backend-errors/DetectedIssueWriterLive"
 import { DetectedIssueWriter } from "@maple/backend-integrations/planetscale/detected-issue-port"
 import {
@@ -22,7 +21,16 @@ export const planetScaleWebhookTelemetry = eventTelemetry({ serviceName: "maple-
 
 const decodeJob = Schema.decodeUnknownEffect(PlanetScaleWebhookQueueMessage)
 
-export const processPlanetScaleWebhookBatch = (batch: QueueBatch) =>
+export interface PlanetScaleWebhookDelivery {
+	readonly body: unknown
+	readonly attempts: number
+	readonly ack: () => void
+	readonly retry: () => void
+}
+
+export const processPlanetScaleWebhookBatch = (batch: {
+	readonly messages: ReadonlyArray<PlanetScaleWebhookDelivery>
+}) =>
 	Effect.forEach(
 		batch.messages,
 		(message) =>

@@ -19,7 +19,7 @@ export interface LocalQueueMessage {
 
 export interface LocalQueueLanesApi {
 	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- queue bodies are opaque by the production port contract.
-	readonly enqueue: (name: string, body: unknown) => Effect.Effect<void>
+	readonly enqueue: (name: string, body: unknown, delaySeconds?: number) => Effect.Effect<void>
 	readonly requeue: (name: string, message: LocalQueueMessage, delaySeconds: number) => Effect.Effect<void>
 	readonly take: (name: string) => Effect.Effect<LocalQueueMessage>
 }
@@ -41,24 +41,27 @@ export const LocalQueueLanesLive = Layer.effect(
 				lanes.set(name, created)
 				return created
 			})
-		const enqueue = (name: string, body: unknown) =>
+		const offer = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
 			Effect.gen(function* () {
 				const queue = yield* lane(name)
-				yield* Queue.offer(queue, { id: randomUUID(), body, attempts: 1 })
-			})
-		const requeue = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
-			Effect.gen(function* () {
-				const queue = yield* lane(name)
-				const write = Queue.offer(queue, {
-					...message,
-					id: randomUUID(),
-					attempts: Num.increment(message.attempts),
-				}).pipe(Effect.asVoid)
+				const write = Queue.offer(queue, message).pipe(Effect.asVoid)
 				if (delaySeconds <= 0) return yield* write
 				return yield* Effect.forkDetach(
 					write.pipe(Effect.delay(Duration.seconds(delaySeconds))),
 				).pipe(Effect.asVoid)
 			})
+		const enqueue = (name: string, body: unknown, delaySeconds = 0) =>
+			offer(name, { id: randomUUID(), body, attempts: 1 }, delaySeconds)
+		const requeue = (name: string, message: LocalQueueMessage, delaySeconds: number) =>
+			offer(
+				name,
+				{
+					...message,
+					id: randomUUID(),
+					attempts: Num.increment(message.attempts),
+				},
+				delaySeconds,
+			)
 		const take = (name: string) => Effect.flatMap(lane(name), (queue) => Queue.take(queue))
 		return { enqueue, requeue, take }
 	}),
@@ -67,15 +70,8 @@ export const LocalQueueLanesLive = Layer.effect(
 const makeProducer = (laneName: string): Effect.Effect<QueueProducer, never, LocalQueueLanes> =>
 	Effect.gen(function* () {
 		const lanes = yield* LocalQueueLanes
-		const enqueueOne = (message: { readonly body: unknown; readonly delaySeconds?: number }) => {
-			const delaySeconds = message.delaySeconds ?? 0
-			const write = lanes.enqueue(laneName, message.body)
-			return delaySeconds > 0
-				? Effect.forkDetach(write.pipe(Effect.delay(Duration.seconds(delaySeconds)))).pipe(
-						Effect.asVoid,
-					)
-				: write
-		}
+		const enqueueOne = (message: { readonly body: unknown; readonly delaySeconds?: number }) =>
+			lanes.enqueue(laneName, message.body, message.delaySeconds)
 		return {
 			sendBatch: (messages) => Effect.forEach(messages, enqueueOne, { discard: true }),
 		}

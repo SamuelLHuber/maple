@@ -238,8 +238,8 @@ import {
 import { ProductEventsService } from "@maple/backend-core/product-events/ProductEventsService"
 import { makeLocalObjectStore } from "./local-object-store"
 import { isLocalStatusPagePath, makeLocalStatusPages } from "./local-status-pages"
-import { LocalV2Api } from "./local-v2-api"
-import { HttpV2RouteImplementationsLive } from "./local-v2-routes"
+import { MapleApiV2 } from "@maple/domain/http/v2"
+import { HttpV2RouteImplementationsLive } from "../routes/v2/implementations"
 import { HttpLocalBillingLive, QueryApi } from "./local-internal-api"
 import {
 	LocalOrganizationServiceLive,
@@ -295,6 +295,26 @@ const LocalAuthApi = HttpApi.make("MapleApi")
 	.add(AuthSessionApiGroup)
 	.middleware(ApiSchemaErrors)
 	.middleware(ApiUnexpectedErrors)
+
+const localSchedulerLive = <A, E, R>(
+	label: string,
+	tick: Effect.Effect<A, E, R>,
+	interval: Duration.Input = Duration.minutes(1),
+) =>
+	Layer.effectDiscard(
+		Effect.forkScoped(
+			tick.pipe(
+				Effect.catchCause((cause) =>
+					Cause.hasInterruptsOnly(cause)
+						? Effect.interrupt
+						: Effect.logWarning(`${label} failed`).pipe(
+								Effect.annotateLogs({ error: Cause.pretty(cause) }),
+							),
+				),
+				Effect.schedule(Schedule.spaced(interval)),
+			),
+		),
+	)
 
 /** Compose the real Maple API services against the embedded control plane and warehouse. */
 export const makeLocalApiComposition = async (
@@ -352,7 +372,7 @@ export const makeLocalApiComposition = async (
 	)
 	const bucketCacheLive = BucketCacheService.layer.pipe(Layer.provide(edgeCacheLive))
 	const queryServicesLive = Layer.effect(QueryEngineService, QueryEngineService.make).pipe(
-		Layer.provide(Layer.effect(PromqlQueryService, PromqlQueryService.make)),
+		Layer.provide(promqlLive),
 		Layer.provide(warehouseLive),
 		Layer.provide(edgeCacheLive),
 		Layer.provide(bucketCacheLive),
@@ -437,11 +457,9 @@ export const makeLocalApiComposition = async (
 	)
 	const alertDestinationsLive = Layer.effect(AlertDestinationsService, AlertDestinationsService.make).pipe(
 		Layer.provide(FetchHttpClient.layer),
-		Layer.provide(chatAlertPosterLive),
 		Layer.provide(Layer.mergeAll(alertSupportLive, destinationDeliveryLive, chatAlertPosterLive)),
 	)
 	const alertIncidentLifecycleLive = Layer.effect(AlertIncidentLifecycle, AlertIncidentLifecycle.make).pipe(
-		Layer.provide(deliveryProvidersLive),
 		Layer.provide(Layer.mergeAll(alertSupportLive, alertReadModelsLive, destinationDeliveryLive)),
 	)
 	const sloReadLive = Layer.effect(SloReadService, SloReadService.make).pipe(
@@ -451,7 +469,6 @@ export const makeLocalApiComposition = async (
 		Layer.provide(Layer.mergeAll(platformLive, databaseLayer, InvestigationAlertHooks.noop)),
 	)
 	const alertDeliveryLive = Layer.effect(AlertDeliveryService, AlertDeliveryService.make).pipe(
-		Layer.provide(chatAlertPosterLive),
 		Layer.provide(
 			Layer.mergeAll(
 				alertSupportLive,
@@ -469,7 +486,6 @@ export const makeLocalApiComposition = async (
 	const alertsLive = Layer.effect(AlertsService, AlertsService.make).pipe(
 		Layer.provide(Layer.mergeAll(InvestigationStarter.layer, investigationsLive)),
 		Layer.provide(FetchHttpClient.layer),
-		Layer.provide(chatAlertPosterLive),
 		Layer.provide(
 			Layer.mergeAll(
 				alertSupportLive,
@@ -623,7 +639,7 @@ export const makeLocalApiComposition = async (
 							},
 						}
 						yield* processPlanetScaleWebhookBatch({
-							messages: [delivery as never],
+							messages: [delivery],
 						}).pipe(
 							Effect.catchCause((cause) =>
 								Cause.hasInterruptsOnly(cause)
@@ -654,30 +670,23 @@ export const makeLocalApiComposition = async (
 		}),
 	).pipe(Layer.provide(Layer.mergeAll(databaseLayer, vcsDependencyLive)))
 	const vcsScheduledSyncLive = VcsScheduledSyncService.layer.pipe(Layer.provide(vcsDependencyLive))
-	const vcsSchedulerLive = Layer.effectDiscard(
-		Effect.gen(function* () {
-			const scheduled = yield* VcsScheduledSyncService
-			const syncTick = scheduled.runScheduledSync.pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local scheduled VCS sync failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			const auditTick = scheduled.runRuleSuiteScan.pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local VCS audit scan failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			yield* Effect.forkScoped(syncTick.pipe(Effect.schedule(Schedule.spaced(Duration.hours(12)))))
-			yield* Effect.forkScoped(auditTick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(15)))))
-		}),
+	const vcsSchedulerLive = Layer.mergeAll(
+		localSchedulerLive(
+			"local scheduled VCS sync",
+			Effect.gen(function* () {
+				const scheduled = yield* VcsScheduledSyncService
+				yield* scheduled.runScheduledSync
+			}),
+			Duration.hours(12),
+		),
+		localSchedulerLive(
+			"local VCS audit scan",
+			Effect.gen(function* () {
+				const scheduled = yield* VcsScheduledSyncService
+				yield* scheduled.runRuleSuiteScan
+			}),
+			Duration.minutes(15),
+		),
 	).pipe(Layer.provide(vcsScheduledSyncLive))
 	const notificationDispatcherLive = Layer.effect(NotificationDispatcher, NotificationDispatcher.make).pipe(
 		Layer.provide(destinationDeliveryLive),
@@ -686,7 +695,7 @@ export const makeLocalApiComposition = async (
 		Layer.provide(
 			Layer.mergeAll(
 				warehouseLive,
-				OrgClickHouseRuntimeConfig.layer,
+				orgClickHouseLive,
 				errorActorsLive,
 				errorWorkflowLive,
 				ErrorPolicyService.layer,
@@ -850,102 +859,53 @@ export const makeLocalApiComposition = async (
 	const vercelProvidersLive = VercelIntegrationService.layer.pipe(
 		Layer.provide(Layer.mergeAll(integrationDependencyLive, IntegrationCostLifecycle.noop)),
 	)
-	const railwaySchedulerLive = Layer.effectDiscard(
+	const railwaySchedulerLive = localSchedulerLive(
+		"local Railway metrics poll",
 		Effect.gen(function* () {
 			const railway = yield* RailwayMetricsService
-			const tick = railway.pollAllOrgs.pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local Railway metrics poll failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+			yield* railway.pollAllOrgs
 		}),
 	).pipe(Layer.provide(tokenIntegrationProvidersLive))
-	const cloudflareSchedulerLive = Layer.effectDiscard(
+	const cloudflareSchedulerLive = localSchedulerLive(
+		"local Cloudflare analytics poll",
 		Effect.gen(function* () {
 			const cloudflare = yield* CloudflareAnalyticsService
-			const tick = cloudflare.pollAllOrgs.pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local Cloudflare analytics poll failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+			yield* cloudflare.pollAllOrgs
 		}),
 	).pipe(Layer.provide(cloudflareProvidersLive))
-	const vercelSchedulerLive = Layer.effectDiscard(
+	const vercelSchedulerLive = localSchedulerLive(
+		"local Vercel poll",
 		Effect.gen(function* () {
 			const vercel = yield* VercelIntegrationService
-			const tick = vercel.pollAllOrgs.pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local Vercel poll failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+			yield* vercel.pollAllOrgs
 		}),
 	).pipe(Layer.provide(vercelProvidersLive))
-	const supabaseSchedulerLive = Layer.effectDiscard(
+	const supabaseSchedulerLive = localSchedulerLive(
+		"local Supabase poll",
 		Effect.gen(function* () {
 			const connections = yield* SupabaseConnectionService
 			const logs = yield* SupabaseLogsService
 			const insights = yield* SupabaseInsightsService
-			const tick = Effect.all([connections.discoverAllOrgs, logs.pollAllOrgs, insights.pollAllOrgs], {
+			yield* Effect.all([connections.discoverAllOrgs, logs.pollAllOrgs, insights.pollAllOrgs], {
 				concurrency: 3,
-			}).pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local Supabase poll failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+			})
 		}),
 	).pipe(Layer.provide(supabaseProvidersLive))
-	const searchConsoleSchedulerLive = Layer.effectDiscard(
+	const searchConsoleSchedulerLive = localSchedulerLive(
+		"local Search Console import tick",
 		Effect.gen(function* () {
 			const importer = yield* SearchConsoleImportService
-			const tick = importer.pollAllSites.pipe(
-				Effect.catchCause((cause) =>
-					Cause.hasInterruptsOnly(cause)
-						? Effect.interrupt
-						: Effect.logWarning("local Search Console import tick failed").pipe(
-								Effect.annotateLogs({ error: Cause.pretty(cause) }),
-							),
-				),
-			)
-			yield* Effect.forkScoped(tick.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+			yield* importer.pollAllSites
 		}),
 	).pipe(Layer.provide(searchConsoleProvidersLive))
-	const alertSchedulerLive = Layer.effectDiscard(
+	const alertSchedulerLive = localSchedulerLive(
+		"local alert scheduler tick",
 		Effect.gen(function* () {
 			const alerts = yield* AlertsService
-			const tick = (lane: "standard" | "long_query") =>
-				alerts
-					.runSchedulerTick(lane)
-					.pipe(
-						Effect.catchCause((cause) =>
-							Cause.hasInterruptsOnly(cause)
-								? Effect.interrupt
-								: Effect.logWarning("local alert scheduler tick failed").pipe(
-										Effect.annotateLogs({ error: Cause.pretty(cause) }),
-									),
-						),
-					)
-			const cycle = Effect.all([tick("standard"), tick("long_query")], { concurrency: 2 })
-			yield* Effect.forkScoped(cycle.pipe(Effect.schedule(Schedule.spaced(Duration.minutes(1)))))
+			yield* Effect.all(
+				[alerts.runSchedulerTick("standard"), alerts.runSchedulerTick("long_query")],
+				{ concurrency: 2 },
+			)
 		}),
 	).pipe(Layer.provide(alertsLive))
 	const dashboardWidgetDataLive = Layer.effect(
@@ -1069,11 +1029,11 @@ export const makeLocalApiComposition = async (
 		Layer.provide(HttpIntegrationsLive),
 		Layer.provide(ApiErrorBoundaryLive),
 	)
-	const v2Routes = HttpApiBuilder.layer(LocalV2Api).pipe(
+	const v2Routes = HttpApiBuilder.layer(MapleApiV2).pipe(
 		Layer.provide(HttpV2RouteImplementationsLive),
 		Layer.provide(V2TransportErrorBoundaryLive),
 		Layer.provideMerge(ApiAuthorizationV2Live),
-		Layer.provideMerge(AuditLogService.layerMemory),
+		Layer.provideMerge(auditLogLive),
 		Layer.provideMerge(ApiV2RateLimiter.layer),
 	)
 	const routes = Layer.mergeAll(

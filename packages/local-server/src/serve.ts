@@ -268,7 +268,6 @@ export const makeBrowserOriginPolicy = (options: {
 	return Result.succeed({
 		browserHosts: options.browserHosts,
 		trustedOrigins: trusted,
-
 		anySameOriginHost: options.anySameOriginHost ?? false,
 	})
 }
@@ -898,17 +897,20 @@ const UI_SCRIPT_REPORT_ONLY_POLICY =
 const isShareDocument = (pathname: string): boolean =>
 	pathname === "/share" || Str.startsWith("/share/")(pathname)
 
-const uiSecurityHeaders = (pathname: string): Readonly<Record<string, string>> => ({
-	"content-security-policy": isShareDocument(pathname)
-		? UI_BASE_CONTENT_SECURITY_POLICY
-		: `${UI_BASE_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`,
-	"content-security-policy-report-only": UI_SCRIPT_REPORT_ONLY_POLICY,
-	"x-content-type-options": "nosniff",
-	...(isShareDocument(pathname) ? undefined : { "x-frame-options": "DENY" }),
-	"referrer-policy": isShareDocument(pathname) ? "no-referrer" : "strict-origin-when-cross-origin",
-	"cross-origin-opener-policy": "same-origin",
-	"permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-})
+const uiSecurityHeaders = (pathname: string): Readonly<Record<string, string>> => {
+	const shareDocument = isShareDocument(pathname)
+	return {
+		"content-security-policy": shareDocument
+			? UI_BASE_CONTENT_SECURITY_POLICY
+			: `${UI_BASE_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`,
+		"content-security-policy-report-only": UI_SCRIPT_REPORT_ONLY_POLICY,
+		"x-content-type-options": "nosniff",
+		...(shareDocument ? undefined : { "x-frame-options": "DENY" }),
+		"referrer-policy": shareDocument ? "no-referrer" : "strict-origin-when-cross-origin",
+		"cross-origin-opener-policy": "same-origin",
+		"permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+	}
+}
 
 const LOCAL_BOOTSTRAP_FLAG = "window.__MAPLE_LOCAL_LOOPBACK_BOOTSTRAP__=true;"
 
@@ -2002,10 +2004,10 @@ const makeFetch =
 				}),
 			})
 		const embeddedApi = context.embeddedApiRef.current
-		const embeddedApiPath = isEmbeddedApiPath(url.pathname)
-		if (embeddedApi !== undefined && embeddedApiPath) return respond(await embeddedApi.handle(req))
-		if (options.embeddedApi !== undefined && embeddedApi === undefined && embeddedApiPath)
-			return respond(text("embedded Maple API is starting", 503))
+		if (isEmbeddedApiPath(url.pathname)) {
+			if (embeddedApi !== undefined) return respond(await embeddedApi.handle(req))
+			if (options.embeddedApi !== undefined) return respond(text("embedded Maple API is starting", 503))
+		}
 		const denied = accessDenied(
 			context.auth,
 			{ maintenanceToken, consumerToken },
